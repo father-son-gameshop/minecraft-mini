@@ -1,6 +1,7 @@
 import type { ChangedBlock } from '../world'
 import { World } from '../world'
 import { getSlots, getActiveIndex, type Slot } from '../inventory'
+import type { Item } from '../items'
 import { PlayerController, type PlayerState } from '../player'
 
 // persist1-inv_plan.md §1: versioned in the key name itself so a future incompatible schema
@@ -19,12 +20,35 @@ export interface SaveData {
   player: PlayerState
 }
 
+/** Structural item validator — checks shape/primitive-types only, not registry membership. An
+ *  equipment id not present in EQUIPMENT_DEFS is still "valid" here (§5 of the ITEMS-1 plan):
+ *  every read site defensively falls back (`equipmentDef(...)?.x ?? fallback`), so a structurally
+ *  well-formed but unregistered item can't crash anything downstream. */
+function isValidItem(v: unknown): v is Item {
+  if (typeof v !== 'object' || v === null) return false
+  const it = v as Record<string, unknown>
+  if (it.kind === 'block') return typeof it.blockType === 'number'
+  if (it.kind === 'equipment') return typeof it.equipmentType === 'string' && it.equipmentType.length > 0
+  return false
+}
+
+/** An empty slot (`null`) is valid; a non-null slot must have a structurally valid `item` and a
+ *  numeric `count` of at least 1. */
+function isValidSlot(v: unknown): v is Slot {
+  if (v === null) return true
+  if (typeof v !== 'object') return false
+  const s = v as Record<string, unknown>
+  return isValidItem(s.item) && typeof s.count === 'number' && s.count >= 1
+}
+
 /** Pure shape/type validation — never throws. Deep-checks every leaf field consumed as a raw
  *  number downstream (player1-inv_plan.md Challenge fix: a save with `player: {}` used to pass
  *  this check and reach PlayerController.setState(), silently assigning `undefined` into
- *  THREE.Vector3 fields with no visible error). `changedBlocks`/`inventory.slots` are left at
- *  array-level validation only — re-derived in the plan's Challenge section as safe because
- *  malformed elements there flow into defensive Map-lookups/coercing arithmetic, never a crash. */
+ *  THREE.Vector3 fields with no visible error). `inventory.slots` is now deep-validated too (ITEMS-1:
+ *  a malformed generalized Item can no longer be assumed safe — see isValidItem/isValidSlot above).
+ *  `changedBlocks` is left at array-level validation only — re-derived in persist1-inv_plan.md's
+ *  Challenge section as safe because malformed elements there flow into defensive Map-lookups/
+ *  coercing arithmetic, never a crash; unaffected by the item generalization (still block-only). */
 export function isValidSaveData(v: unknown): v is SaveData {
   if (typeof v !== 'object' || v === null) return false
   const d = v as Record<string, unknown>
@@ -35,6 +59,7 @@ export function isValidSaveData(v: unknown): v is SaveData {
     typeof d.inventory !== 'object' ||
     d.inventory === null ||
     !Array.isArray((d.inventory as Record<string, unknown>).slots) ||
+    !((d.inventory as Record<string, unknown>).slots as unknown[]).every(isValidSlot) ||
     typeof (d.inventory as Record<string, unknown>).activeIndex !== 'number' ||
     typeof d.player !== 'object' ||
     d.player === null
@@ -113,6 +138,10 @@ export function initPersistence(world: World, player: PlayerController): Persist
   }
 
   function reset(): void {
+    // Bug found during manual playtest: window.location.reload() below fires 'beforeunload',
+    // which was still wired to save() — re-persisting the exact state this function just removed,
+    // a split second later, so "Reset World" silently did nothing. Detach the listener first.
+    window.removeEventListener('beforeunload', save)
     try {
       localStorage.removeItem(SAVE_KEY)
     } catch {

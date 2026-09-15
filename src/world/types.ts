@@ -19,6 +19,10 @@ export const BlockType = {
   STONE: 3,
   WOOD: 4,
   LEAVES: 5,
+  SAND: 6,
+  COBBLESTONE: 7,
+  GLASS: 8,
+  TORCH: 9, // block-kind, placeable — see craft2-inv_plan.md §3
 } as const
 
 export type BlockType = (typeof BlockType)[keyof typeof BlockType]

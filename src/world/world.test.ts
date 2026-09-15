@@ -84,6 +84,52 @@ describe('World.getBlock / setBlock', () => {
   })
 })
 
+describe('World tree generation', () => {
+  it('plants at least one tree (WOOD trunk + LEAVES canopy) somewhere in a freshly generated world', () => {
+    const world = new World()
+    world.generateWorld(1337)
+
+    let sawWood = false
+    let sawLeaves = false
+    for (let x = 0; x < WORLD_SIZE_X && (!sawWood || !sawLeaves); x++) {
+      for (let z = 0; z < WORLD_SIZE_Z && (!sawWood || !sawLeaves); z++) {
+        for (let y = 0; y < 64; y++) {
+          const type = world.getBlock(x, y, z)
+          if (type === BlockType.WOOD) sawWood = true
+          if (type === BlockType.LEAVES) sawLeaves = true
+        }
+      }
+    }
+    expect(sawWood).toBe(true)
+    expect(sawLeaves).toBe(true)
+  })
+
+  it('grows byte-identical trees for the same seed (deterministic RNG stream, like the heightmap)', () => {
+    const a = new World()
+    const b = new World()
+    a.generateWorld(42)
+    b.generateWorld(42)
+
+    for (let x = 0; x < WORLD_SIZE_X; x++) {
+      for (let z = 0; z < WORLD_SIZE_Z; z++) {
+        for (let y = 0; y < 64; y++) {
+          expect(a.getBlock(x, y, z)).toBe(b.getBlock(x, y, z))
+        }
+      }
+    }
+  })
+
+  it('never plants a tree that pokes through the world ceiling', () => {
+    const world = new World()
+    world.generateWorld(7)
+    for (let x = 0; x < WORLD_SIZE_X; x++) {
+      for (let z = 0; z < WORLD_SIZE_Z; z++) {
+        expect(world.getBlock(x, 63, z)).not.toBe(BlockType.WOOD)
+      }
+    }
+  })
+})
+
 // VERIFY (Phase 8) adversarial addition — not in WORLD-1-IMPL's own test file. IMPL only checked
 // that getBlock/setBlock read back correctly across a chunk boundary; it never checked that editing
 // a block in ONE chunk actually triggers a mesh rebuild of the NEIGHBOR chunk (world.ts's

@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { BlockType } from '../world'
+import { BlockType, WORLD_SIZE_X, WORLD_SIZE_Z } from '../world'
 import { resolveCollision, type GetBlock } from './collision'
 
 // Movement/physics constants (player1-inv_plan.md §2, §1).
@@ -13,6 +13,10 @@ const PLAYER_HEIGHT = 1.8
 const EYE_HEIGHT = 1.62
 const MOUSE_SENSITIVITY = 0.0022
 const PITCH_LIMIT = (89 * Math.PI) / 180
+// Same world-boundary clamp npc.ts already applies to NPCs (npc1-inv_plan.md) — without it the
+// player can walk past the edge of the fixed 4x4 chunk grid into ungenerated space and fall
+// forever, since getBlock() outside the grid has nothing solid to catch them on.
+const EDGE_EPS = 1e-3
 
 const HITBOX = { width: PLAYER_WIDTH, height: PLAYER_HEIGHT }
 
@@ -127,6 +131,8 @@ export class PlayerController {
     this.velocity.z = (-inputX * sin - inputZ * cos) * WALK_SPEED
 
     const result = resolveCollision(this.position, this.velocity, dt, HITBOX, this.getBlock)
+    result.position.x = Math.min(Math.max(result.position.x, 0), WORLD_SIZE_X - EDGE_EPS)
+    result.position.z = Math.min(Math.max(result.position.z, 0), WORLD_SIZE_Z - EDGE_EPS)
     this.position = result.position
     this.velocity = result.velocity
 

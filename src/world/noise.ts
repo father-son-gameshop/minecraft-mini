@@ -19,3 +19,9 @@ function mulberry32(seed: number): RandomFn {
 export function createSeededNoise2D(seed: number): NoiseFunction2D {
   return createNoise2D(mulberry32(seed))
 }
+
+/** Deterministic 0-1 random stream (same seed -> identical draw sequence) for anything that just
+ *  needs a plain per-call chance roll rather than 2D noise — e.g. tree placement. */
+export function createSeededRandom(seed: number): RandomFn {
+  return mulberry32(seed)
+}

@@ -1,13 +1,13 @@
 export {
   addItem,
   removeFromActiveSlot,
-  getActiveSlotType,
+  getActiveItem,
   setActiveSlot,
   getSlots,
   getActiveIndex,
-  removeItemsOfType,
+  removeItemsOfItem,
   setSlots,
   type InventorySlot,
   type Slot,
 } from './inventory'
-export { createHotbar, renderHotbar, setupHotbarInput } from './hotbar'
+export { createHotbar, renderHotbar, setupHotbarInput, itemLabel } from './hotbar'

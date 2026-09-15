@@ -10,7 +10,7 @@ import {
   WORLD_SIZE_Z,
 } from './types'
 import { Chunk } from './chunk'
-import { createSeededNoise2D } from './noise'
+import { createSeededNoise2D, createSeededRandom } from './noise'
 
 // Heightmap noise parameters (world1-inv_plan.md §2) — fixed, not user-tunable for this MVP.
 const BASE_HEIGHT = 32
@@ -19,6 +19,13 @@ const FREQ_1 = 0.05
 const FREQ_2 = 0.1
 const OCTAVE_2_WEIGHT = 0.5
 const DIRT_DEPTH = 4
+
+// Tree placement: a coarse deterministic grid (not every column, so trees don't crowd out the
+// whole map) with a per-cell chance roll from its own seeded stream — kept separate from the
+// heightmap noise so tuning tree density never perturbs terrain shape.
+const TREE_GRID_STRIDE = 6
+const TREE_CHANCE = 0.5
+const TREE_TRUNK_HEIGHT = 4
 
 function chunkKey(cx: number, cz: number): string {
   return `${cx},${cz}`
@@ -77,7 +84,63 @@ export class World {
       }
     }
 
+    this.generateTrees(seed, noise2D)
+
     for (const chunk of this.chunks.values()) chunk.dirty = true
+  }
+
+  /** Plants trees on a coarse grid, each cell independently rolled through its own seeded RNG
+   *  stream (distinct from the heightmap noise) so the same world seed always grows the same
+   *  trees. Writes straight to chunk data (setGenBlock), not the public setBlock — trees are part
+   *  of the generated baseline, not a player edit, so they must not show up in getChangedBlocks(). */
+  private generateTrees(seed: number, noise2D: (x: number, y: number) => number): void {
+    const treeRandom = createSeededRandom(seed + 1)
+    for (let wx = TREE_GRID_STRIDE; wx < WORLD_SIZE_X; wx += TREE_GRID_STRIDE) {
+      for (let wz = TREE_GRID_STRIDE; wz < WORLD_SIZE_Z; wz += TREE_GRID_STRIDE) {
+        const plant = treeRandom() < TREE_CHANCE // always draw, even on skip, so the RNG stream
+        // (and therefore every later cell's roll) stays identical across regenerations.
+        if (!plant) continue
+        const groundY = this.columnHeight(noise2D, wx, wz)
+        if (groundY + TREE_TRUNK_HEIGHT + 2 >= CHUNK_HEIGHT) continue // don't punch the world ceiling
+        this.growTree(wx, groundY, wz)
+      }
+    }
+  }
+
+  private growTree(x: number, groundY: number, z: number): void {
+    const trunkTop = groundY + TREE_TRUNK_HEIGHT
+    for (let y = groundY + 1; y <= trunkTop; y++) this.setGenBlock(x, y, z, BlockType.WOOD)
+    for (let ly = trunkTop - 1; ly <= trunkTop + 1; ly++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (ly === trunkTop + 1 && (dx !== 0 || dz !== 0)) continue // narrow single-block cap
+          if (this.getGenBlock(x + dx, ly, z + dz) === BlockType.AIR) {
+            this.setGenBlock(x + dx, ly, z + dz, BlockType.LEAVES)
+          }
+        }
+      }
+    }
+  }
+
+  /** Generation-time-only block accessors: same chunk-resolution as getBlock/setBlock, but skip
+   *  changedBlocks/dirty bookkeeping since generateWorld() marks every chunk dirty at the end and
+   *  trees are baseline terrain, not a diffable player edit. */
+  private setGenBlock(x: number, y: number, z: number, type: BlockType): void {
+    if (y < 0 || y >= CHUNK_HEIGHT) return
+    const coord = this.worldToChunk(x, z)
+    if (!coord) return
+    const chunk = this.chunks.get(chunkKey(coord.cx, coord.cz))
+    if (!chunk) return
+    chunk.setLocal(coord.lx, y, coord.lz, type)
+  }
+
+  private getGenBlock(x: number, y: number, z: number): BlockType {
+    if (y < 0 || y >= CHUNK_HEIGHT) return BlockType.AIR
+    const coord = this.worldToChunk(x, z)
+    if (!coord) return BlockType.AIR
+    const chunk = this.chunks.get(chunkKey(coord.cx, coord.cz))
+    if (!chunk) return BlockType.AIR
+    return chunk.getLocal(coord.lx, y, coord.lz)
   }
 
   private columnHeight(noise2D: (x: number, y: number) => number, x: number, z: number): number {

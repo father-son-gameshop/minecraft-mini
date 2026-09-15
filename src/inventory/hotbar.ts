@@ -1,6 +1,8 @@
+import type { Item } from '../items'
+import { equipmentDef } from '../items'
 import type { BlockType } from '../world'
 import { BlockType as BT } from '../world'
-import { getActiveIndex, getActiveSlotType, getSlots, setActiveSlot } from './inventory'
+import { getActiveIndex, getActiveItem, getSlots, setActiveSlot } from './inventory'
 
 // Mirrors src/world/chunk.ts's BLOCK_COLORS as flat CSS hex strings — duplicated rather than
 // imported, since chunk.ts exports THREE.Color objects (a 3D-rendering type) and this is a
@@ -11,10 +13,37 @@ const BLOCK_COLORS_CSS: Partial<Record<BlockType, string>> = {
   [BT.STONE]: '#888888',
   [BT.WOOD]: '#6b4423',
   [BT.LEAVES]: '#2e7d32',
+  [BT.SAND]: '#c2b280',
+  [BT.COBBLESTONE]: '#6e6e6e',
+  [BT.GLASS]: '#b0e0e6',
+  [BT.TORCH]: '#ffcc33',
 }
 
-function blockColorCss(type: BlockType): string {
-  return BLOCK_COLORS_CSS[type] ?? '#ff00ff'
+function itemColorCss(item: Item): string {
+  return item.kind === 'block'
+    ? (BLOCK_COLORS_CSS[item.blockType] ?? '#ff00ff')
+    : (equipmentDef(item.equipmentType)?.colorCss ?? '#ff00ff')
+}
+
+// Short display names for hotbar labels — mirrors recipes.ts's BLOCK_NAMES, duplicated here for
+// the same DOM-only-concern reason BLOCK_COLORS_CSS above is (recipes.ts is a crafting-layer
+// module; hotbar.ts shouldn't import from it just for display strings).
+const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
+  [BT.DIRT]: 'Dirt',
+  [BT.GRASS]: 'Grass',
+  [BT.STONE]: 'Stone',
+  [BT.WOOD]: 'Wood',
+  [BT.LEAVES]: 'Leaf',
+  [BT.SAND]: 'Sand',
+  [BT.COBBLESTONE]: 'Cobl',
+  [BT.GLASS]: 'Glass',
+  [BT.TORCH]: 'Torch',
+}
+
+/** Short label for a hotbar cell — per direct player feedback that weapons/tools/other items were
+ *  hard to tell apart as bare color swatches (e.g. DIRT and WOOD are both brown-ish). */
+export function itemLabel(item: Item): string {
+  return item.kind === 'block' ? (BLOCK_LABELS[item.blockType] ?? '?') : (equipmentDef(item.equipmentType)?.name ?? '?')
 }
 
 /** Builds the hotbar overlay once at startup, absolutely positioned over the canvas. */
@@ -49,9 +78,20 @@ export function renderHotbar(): void {
     cell.style.borderWidth = i === getActiveIndex() ? '3px' : '2px'
     cell.innerHTML = ''
     if (slot === null) return
+    // Equipment gets a round, white-outlined swatch (vs. a block's plain square) so a weapon/tool
+    // reads as visually distinct at a glance, not just via color.
+    const isEquipment = slot.item.kind === 'equipment'
     const swatch = document.createElement('div')
-    swatch.style.cssText = `width: 28px; height: 28px; background: ${blockColorCss(slot.type)};`
+    swatch.style.cssText =
+      `width: 28px; height: 28px; background: ${itemColorCss(slot.item)};` +
+      (isEquipment ? ' border-radius: 50%; border: 2px solid #fff; box-sizing: border-box;' : '')
     cell.appendChild(swatch)
+    const label = document.createElement('span')
+    label.textContent = itemLabel(slot.item)
+    label.style.cssText =
+      'position: absolute; top: 1px; left: 2px; right: 2px; font-size: 8px; line-height: 1;' +
+      ' overflow: hidden; white-space: nowrap; text-shadow: 0 0 2px #000, 0 0 2px #000;'
+    cell.appendChild(label)
     const count = document.createElement('span')
     count.textContent = String(slot.count)
     count.style.cssText = 'position: absolute; bottom: 2px; right: 4px;'
@@ -59,15 +99,15 @@ export function renderHotbar(): void {
   })
 }
 
-/** Number keys 1-9 select the active slot; `onSelect` receives the newly active slot's type
- *  (or null if empty) so the caller can push it into `selectedBlockType` — see interact.ts. */
-export function setupHotbarInput(onSelect: (type: BlockType | null) => void): void {
+/** Number keys 1-9 select the active slot; `onSelect` receives the newly active slot's item
+ *  (or null if empty) so the caller can push it into `selectedItem` — see interact.ts. */
+export function setupHotbarInput(onSelect: (item: Item | null) => void): void {
   window.addEventListener('keydown', (e) => {
     const n = Number(e.key)
     if (n >= 1 && n <= 9) {
       setActiveSlot(n - 1)
       renderHotbar()
-      onSelect(getActiveSlotType())
+      onSelect(getActiveItem())
     }
   })
 }

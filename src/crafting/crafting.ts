@@ -1,15 +1,13 @@
-import { addItem, getSlots, removeItemsOfType } from '../inventory'
+import { addItem, getSlots, removeItemsOfItem } from '../inventory'
+import { itemsEqual, maxStackFor } from '../items'
 import type { Recipe } from './recipes'
-
-const STACK_LIMIT = 64 // ponytail: duplicates inventory.ts's private STACK_LIMIT; export it if a
-// third consumer ever needs it — not needed for one (crafting1-inv_plan.md §3).
 
 /** True if the inventory currently holds enough of every input ingredient (summed across all
  *  slots) to craft `recipe`. Used by the UI to enable/disable each recipe's craft button. */
 export function canCraft(recipe: Recipe): boolean {
   return recipe.inputs.every((ing) => {
     const total = getSlots().reduce(
-      (sum, s) => (s !== null && s.type === ing.type ? sum + s.count : sum),
+      (sum, s) => (s !== null && itemsEqual(s.item, ing.item) ? sum + s.count : sum),
       0,
     )
     return total >= ing.count
@@ -25,19 +23,20 @@ export function canCraft(recipe: Recipe): boolean {
 export function craft(recipe: Recipe): boolean {
   if (!canCraft(recipe)) return false
 
+  const outLimit = maxStackFor(recipe.output.item)
   const matchingRoom = getSlots().reduce(
-    (sum, s) => (s !== null && s.type === recipe.output.type ? sum + (STACK_LIMIT - s.count) : sum),
+    (sum, s) => (s !== null && itemsEqual(s.item, recipe.output.item) ? sum + (outLimit - s.count) : sum),
     0,
   )
   const emptySlots = getSlots().filter((s) => s === null).length
-  const outputCapacity = matchingRoom + emptySlots * STACK_LIMIT
+  const outputCapacity = matchingRoom + emptySlots * outLimit
   if (outputCapacity < recipe.output.count) return false
 
   for (const ing of recipe.inputs) {
-    removeItemsOfType(ing.type, ing.count) // safe: canCraft already verified totals
+    removeItemsOfItem(ing.item, ing.count) // safe: canCraft already verified totals
   }
   for (let i = 0; i < recipe.output.count; i++) {
-    addItem(recipe.output.type)
+    addItem(recipe.output.item)
   }
   return true
 }

@@ -8,6 +8,10 @@ const BLOCK_COLORS: Partial<Record<BlockType, THREE.Color>> = {
   [BlockType.STONE]: new THREE.Color(0x888888),
   [BlockType.WOOD]: new THREE.Color(0x6b4423),
   [BlockType.LEAVES]: new THREE.Color(0x2e7d32),
+  [BlockType.SAND]: new THREE.Color(0xc2b280),
+  [BlockType.COBBLESTONE]: new THREE.Color(0x6e6e6e),
+  [BlockType.GLASS]: new THREE.Color(0xb0e0e6),
+  [BlockType.TORCH]: new THREE.Color(0xffcc33),
 }
 const FALLBACK_COLOR = new THREE.Color(0xff00ff)
 

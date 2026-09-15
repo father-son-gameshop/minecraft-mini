@@ -3,10 +3,15 @@ import './style.css'
 import { World, WORLD_SIZE_X, WORLD_SIZE_Z, BlockType } from './world'
 import { PlayerController } from './player'
 import { updateDayNight } from './daynight'
-import { setupInteraction, setSelectedBlockType } from './interact'
+import { setupInteraction, setSelectedItem, resolveHotbarSelection } from './interact'
 import { createHotbar, setupHotbarInput, setSlots, setActiveSlot } from './inventory'
 import { createCraftingPanel, setupCraftingInput } from './crafting'
 import { initPersistence } from './persist'
+import { spawnNpcs, updateNpcs } from './npc'
+import { relightFromChangedBlocks } from './torch'
+import { checkPlayerDeath, checkNpcDeaths, applyHostileContactDamage, type SpawnPoint } from './combat'
+import { updateProjectiles } from './projectile'
+import { createHealthHud, renderHealthHud } from './ui/healthbar'
 
 const DEFAULT_SEED = 1337
 
@@ -43,6 +48,7 @@ const saved = persistence.load()
 if (saved !== null) {
   world.generateWorld(saved.seed)
   for (const b of saved.changedBlocks) world.setBlock(b.x, b.y, b.z, b.type)
+  relightFromChangedBlocks(saved.changedBlocks, scene)
   setSlots(saved.inventory.slots)
   setActiveSlot(saved.inventory.activeIndex)
   player.setState(saved.player)
@@ -59,18 +65,30 @@ if (saved !== null) {
   // inventory already starts empty (module-level init) — no explicit action needed here.
 }
 
+// Respawn point for player death (combat1-inv_plan.md §3): always "world-center column, right
+// now", recomputed unconditionally regardless of the save/fresh-start branch above.
+const respawnX = Math.floor(WORLD_SIZE_X / 2)
+const respawnZ = Math.floor(WORLD_SIZE_Z / 2)
+let respawnY = 63
+while (respawnY > 0 && world.getBlock(respawnX, respawnY, respawnZ) === BlockType.AIR) respawnY--
+const respawnPoint: SpawnPoint = { x: respawnX, y: respawnY + 2, z: respawnZ }
+
 world.update() // builds initial geometry for every chunk
 for (const mesh of world.getSceneObjects()) scene.add(mesh)
 
-setupInteraction(renderer.domElement, player, world)
+for (const npc of spawnNpcs((x, y, z) => world.getBlock(x, y, z))) scene.add(npc.mesh)
+
+setupInteraction(renderer.domElement, player, world, scene)
 
 createHotbar(document.body)
-setupHotbarInput((type) => {
-  if (type !== null) setSelectedBlockType(type)
+setupHotbarInput((item) => {
+  setSelectedItem(resolveHotbarSelection(item))
 })
 
 createCraftingPanel(document.body)
 setupCraftingInput()
+
+createHealthHud(document.body)
 
 const resetButton = document.createElement('button')
 resetButton.textContent = 'Reset World'
@@ -87,7 +105,16 @@ window.addEventListener('resize', () => {
 const clock = new THREE.Clock()
 function animate() {
   requestAnimationFrame(animate)
-  player.update(clock.getDelta())
+  const dt = clock.getDelta()
+  player.update(dt)
+  updateNpcs(dt, (x, y, z) => world.getBlock(x, y, z), player.getState())
+  applyHostileContactDamage(player, dt) // COMBAT-2: must run before the death checks below
+  updateProjectiles(dt, (x, y, z) => world.getBlock(x, y, z), scene) // COMBAT-3: same ordering requirement
+  // Ordering note (combat1-inv_plan.md §5, Challenge): any future damage-dealing hook (COMBAT-2/3)
+  // must run before this point in the frame, so death detection/removal never lags a frame behind.
+  checkPlayerDeath(player, respawnPoint)
+  checkNpcDeaths(scene)
+  renderHealthHud()
   updateDayNight(clock.getElapsedTime(), scene, sun, ambientLight)
   world.update() // cheap no-op unless a chunk is dirty from a break/place (interact1-inv_plan.md §4)
   renderer.render(scene, camera)
