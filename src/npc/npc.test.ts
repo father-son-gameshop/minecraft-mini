@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NpcKind, PERSON_COUNT, ANIMAL_COUNT, pickTarget, spawnNpcs, updateNpcs } from './npc'
+import {
+  NpcKind,
+  PERSON_COUNT,
+  ANIMAL_COUNT,
+  NPC_JUMP_VELOCITY,
+  STUCK_RETARGET_THRESHOLD,
+  pickTarget,
+  spawnNpcs,
+  updateNpcs,
+} from './npc'
 import type { GetBlock } from '../player/collision'
 import { WORLD_SIZE_X, WORLD_SIZE_Z } from '../world/types'
 
@@ -85,7 +94,7 @@ describe('updateNpcs', () => {
     const before = Math.hypot(hostile.position.x - playerPos.x, hostile.position.z - playerPos.z)
 
     const dt = 1 / 60
-    for (let i = 0; i < 30; i++) updateNpcs(dt, flatFloor, playerPos)
+    for (let i = 0; i < 30; i++) updateNpcs(dt, flatFloor, undefined, playerPos)
 
     const after = Math.hypot(hostile.position.x - playerPos.x, hostile.position.z - playerPos.z)
     expect(after).toBeLessThan(before)
@@ -98,7 +107,7 @@ describe('updateNpcs', () => {
     hostile.target = { x: hostile.position.x, z: hostile.position.z } // parked, not mid-wander
     hostile.retargetTimer = 999 // won't naturally retarget during this short run
 
-    updateNpcs(1 / 60, flatFloor, farPlayerPos)
+    updateNpcs(1 / 60, flatFloor, undefined, farPlayerPos)
 
     // Not chasing: velocity stays governed by the parked target, never jumps toward the far player.
     expect(hostile.velocity.x).toBe(0)
@@ -126,5 +135,87 @@ describe('updateNpcs', () => {
     expect(animals).toHaveLength(ANIMAL_COUNT)
     expect(animals.every((a) => !a.hostile)).toBe(true)
     expect(people.filter((p) => p.hostile)).toHaveLength(PERSON_COUNT / 2)
+  })
+
+  // "Too dumb, they get stuck in pits" — direct player feedback. These three cover the fix:
+  // jump-when-blocked, give-up-and-retarget if jumping alone doesn't clear it, and the "get
+  // blocks" mining behavior.
+  it('queues a jump impulse (NPC_JUMP_VELOCITY) the moment it is grounded and blocked from moving toward its target', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const npc = npcs[0]!
+    npc.position = { x: 5.9, y: 1, z: 5.5 } // resting on the flat floor, right up against the wall below
+    npc.velocity = { x: 0, y: 0, z: 0 }
+    npc.target = { x: 20, z: 5.5 } // straight down +x, into the wall
+    npc.retargetTimer = 999 // don't let a natural retarget interfere with this single-frame check
+
+    // Flat floor at y=0, plus a 1-block-tall wall at x=6 directly in the npc's path.
+    const wallGetBlock: GetBlock = (x, y, _z) => (y === 0 || (x === 6 && y === 1) ? SOLID : AIR)
+
+    updateNpcs(1 / 60, wallGetBlock)
+
+    expect(npc.velocity.y).toBe(NPC_JUMP_VELOCITY)
+  })
+
+  it('gives up and picks a fresh target after STUCK_RETARGET_THRESHOLD seconds against an unclimbable wall', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const npc = npcs[0]!
+    npc.position = { x: 5.9, y: 1, z: 5.5 }
+    npc.velocity = { x: 0, y: 0, z: 0 }
+    const originalTarget = { x: 20, z: 5.5 }
+    npc.target = originalTarget
+    npc.retargetTimer = 999
+
+    // A wall far taller than any single jump can clear — repeated jumping never resolves this.
+    const tallWallGetBlock: GetBlock = (x, y, _z) => (y === 0 || (x === 6 && y >= 1 && y <= 10) ? SOLID : AIR)
+
+    const dt = 1 / 60
+    const framesForThreeSeconds = Math.ceil(3 / dt)
+    for (let i = 0; i < framesForThreeSeconds; i++) updateNpcs(dt, tallWallGetBlock)
+
+    expect(npc.target).not.toEqual(originalTarget) // gave up on the unreachable target
+    expect(npc.stuckTimer).toBeLessThan(STUCK_RETARGET_THRESHOLD) // reset once the fallback fired
+  })
+
+  it('breaks a nearby solid block when a person idles with a setBlock callback provided ("get blocks")', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0) // idle roll AND mine roll both succeed (0 < both chances)
+    const npcs = spawnNpcs(flatFloor) // retargetTimer is also seeded via the same mock -> fires this frame
+    const person = npcs.find((n) => n.kind === NpcKind.PERSON)!
+    const px = Math.floor(person.position.x)
+    const py = Math.floor(person.position.y)
+    const pz = Math.floor(person.position.z)
+
+    const brokenBlocks: Array<[number, number, number]> = []
+    // Solid only immediately +x of this one person's own feet — isolates the assertion to exactly
+    // this NPC's mining attempt, not a coincidental hit from another NPC's own neighbor check.
+    const oneSolidNeighborGetBlock: GetBlock = (x, y, z) =>
+      y === 0 || (x === px + 1 && y === py && z === pz) ? SOLID : AIR
+    const setBlock = (x: number, y: number, z: number) => brokenBlocks.push([x, y, z])
+
+    updateNpcs(1 / 60, oneSolidNeighborGetBlock, setBlock)
+
+    expect(brokenBlocks).toEqual([[px + 1, py, pz]])
+    vi.restoreAllMocks()
+  })
+
+  it('never mines as an animal, even when idle and mine rolls both succeed', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const npcs = spawnNpcs(flatFloor)
+    const animal = npcs.find((n) => n.kind === NpcKind.ANIMAL)!
+    const ax = Math.floor(animal.position.x)
+    const ay = Math.floor(animal.position.y)
+    const az = Math.floor(animal.position.z)
+
+    const setBlock = vi.fn()
+    // Solid on all 4 sides of this animal's feet — if animals mined, this would guarantee a hit.
+    const allSidesSolidGetBlock: GetBlock = (x, y, z) => {
+      if (y === 0) return SOLID
+      const isNeighbor = y === ay && ((Math.abs(x - ax) === 1 && z === az) || (Math.abs(z - az) === 1 && x === ax))
+      return isNeighbor ? SOLID : AIR
+    }
+
+    updateNpcs(1 / 60, allSidesSolidGetBlock, setBlock)
+
+    expect(setBlock).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
   })
 })

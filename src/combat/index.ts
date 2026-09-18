@@ -10,5 +10,7 @@ export {
   checkNpcDeaths,
   applyHostileContactDamage,
   tryMeleeHit,
+  regenPlayerHealth,
+  REGEN_INTERVAL,
   type SpawnPoint,
 } from './combat'

@@ -18,6 +18,7 @@ const CHASE_SPEED_MULTIPLIER = 1.4 // hostiles close in faster than they wander 
 const HOSTILE_COLOR = 0xb33a3a
 const PASSIVE_COLOR = 0x3a6ea5
 const ANIMAL_COLOR = 0xa0784a
+const WEAPON_COLOR = 0x333333
 const NPC_MAX_HEALTH = 20
 const GRAVITY = -24
 const TERMINAL_VELOCITY = -50
@@ -29,6 +30,16 @@ const IDLE_CHANCE = 0.4 // fraction of retargets that pause in place instead of 
 const DETECTION_RANGE = 10 // blocks — hostiles within this of the player chase instead of wandering
 const ARRIVAL_EPS = 0.3
 const EDGE_EPS = 1e-3
+
+// "Too dumb, they get stuck in pits" — direct player feedback. NPC_JUMP_VELOCITY matches the
+// player's own JUMP_VELOCITY (controller.ts) so a stuck NPC hops the same height a player would.
+// STUCK_SPEED_RATIO/STUCK_RETARGET_THRESHOLD detect "tried to move, barely moved" (wall/pit lip)
+// and escalate from "just jump" to "give up on this path, try somewhere else" if jumping alone
+// isn't resolving it after a couple of seconds.
+export const NPC_JUMP_VELOCITY = 8
+const STUCK_SPEED_RATIO = 0.15
+export const STUCK_RETARGET_THRESHOLD = 2 // seconds of near-zero progress before forcing a fresh target
+const MINE_CHANCE = 0.5 // fraction of idle moments a person breaks a nearby block instead of just standing
 
 const PERSON_SPAWN_COLUMNS: Array<{ x: number; z: number }> = [
   { x: 16, z: 16 },
@@ -64,7 +75,13 @@ export interface Npc {
   readonly mesh: THREE.Object3D
   target: { x: number; z: number }
   retargetTimer: number
+  stuckTimer: number // seconds of continuous near-zero progress toward `target` — see STUCK_RETARGET_THRESHOLD
 }
+
+/** Callback an NPC uses to break a block it's "mining" — always to AIR, same shape interact.ts's
+ *  break path calls into on world.setBlock, just without the item-yield side effect (NPCs don't
+ *  have an inventory to collect into; this is flavor, not a resource loop). */
+export type SetBlock = (x: number, y: number, z: number) => void
 
 const npcs: Npc[] = []
 
@@ -100,6 +117,19 @@ function buildPersonMesh(hostile: boolean): THREE.Group {
   legR.position.set(0.13, -0.66, 0)
 
   group.add(head, torso, armL, armR, legL, legR)
+
+  // "They can have weapons" — a visible held spear-like prop on hostiles, cosmetic only (their
+  // actual attack is COMBAT-2's contact damage, not a swing animation this mesh would need).
+  if (hostile) {
+    const weapon = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.5, 0.06),
+      new THREE.MeshStandardMaterial({ color: WEAPON_COLOR }),
+    )
+    weapon.position.set(0.42, 0.15, 0.1)
+    weapon.rotation.z = 0.4
+    group.add(weapon)
+  }
+
   return group
 }
 
@@ -155,6 +185,7 @@ export function spawnNpcs(getBlock: GetBlock): Npc[] {
       mesh,
       target: pickTarget(),
       retargetTimer: Math.random() * WANDER_RETARGET_INTERVAL,
+      stuckTimer: 0,
     }
   }
 
@@ -184,6 +215,29 @@ export function removeNpc(id: number): void {
   if (idx !== -1) npcs.splice(idx, 1)
 }
 
+/** Attempts to break one solid block horizontally adjacent to `npc`'s own feet level (never the
+ *  block directly under it, so it can't dig out its own footing) — "they can get blocks", per
+ *  direct player feedback. MINE_CHANCE-gated and only ever called once per idle decision (not
+ *  per-frame), so this reads as an occasional flavor action, not constant landscape destruction. */
+function tryMineNearby(npc: Npc, getBlock: GetBlock, setBlock: SetBlock): void {
+  if (Math.random() >= MINE_CHANCE) return
+  const bx = Math.floor(npc.position.x)
+  const by = Math.floor(npc.position.y)
+  const bz = Math.floor(npc.position.z)
+  const neighbors: Array<[number, number, number]> = [
+    [bx + 1, by, bz],
+    [bx - 1, by, bz],
+    [bx, by, bz + 1],
+    [bx, by, bz - 1],
+  ]
+  for (const [nx, ny, nz] of neighbors) {
+    if (getBlock(nx, ny, nz) !== BlockType.AIR) {
+      setBlock(nx, ny, nz)
+      return
+    }
+  }
+}
+
 /** Advances every live NPC by dt seconds: AI target selection + steering + gravity +
  *  resolveCollision (identical physics shape to PlayerController.update), then syncs
  *  npc.mesh.position. Call once per frame from main.ts's animate(), with the same dt already
@@ -196,8 +250,14 @@ export function removeNpc(id: number): void {
  *  2. Otherwise (any animal, any passive person, or a hostile person with the player out of
  *     range/unknown), normal wander-with-pauses: on each retarget, IDLE_CHANCE of the time it
  *     just stands where it is for one interval instead of picking a new destination — reads as
- *     more purposeful/alive than an NPC that never stops moving. */
-export function updateNpcs(rawDt: number, getBlock: GetBlock, playerPos?: Vec3): void {
+ *     more purposeful/alive than an NPC that never stops moving. A person (not an animal) that
+ *     idles this way also gets one MINE_CHANCE roll at breaking a nearby block (`tryMineNearby`).
+ *  3. Stuck detection, every frame it's trying to move: if actual post-collision speed collapses
+ *     to well under what it asked for (a wall or pit lip blocked it), it jumps — same impulse the
+ *     player's own jump uses. If that hasn't resolved things within STUCK_RETARGET_THRESHOLD
+ *     seconds (a jump alone can't clear it — a deeper hole, a boxed-in corner), it gives up on the
+ *     current target and picks a fresh one instead of grinding against the same obstacle forever. */
+export function updateNpcs(rawDt: number, getBlock: GetBlock, setBlock?: SetBlock, playerPos?: Vec3): void {
   const dt = Math.min(rawDt, MAX_DT) // Challenge fix: main.ts passes raw clock.getDelta(),
   // unclamped — clamp locally, same as controller.ts:106, so a large frame delta can't tunnel
   // an NPC through terrain (resolveCollision has no swept collision check).
@@ -213,8 +273,10 @@ export function updateNpcs(rawDt: number, getBlock: GetBlock, playerPos?: Vec3):
     } else {
       npc.retargetTimer -= dt
       if (npc.retargetTimer <= 0) {
-        npc.target = Math.random() < IDLE_CHANCE ? { x: npc.position.x, z: npc.position.z } : pickTarget()
+        const idle = Math.random() < IDLE_CHANCE
+        npc.target = idle ? { x: npc.position.x, z: npc.position.z } : pickTarget()
         npc.retargetTimer = WANDER_RETARGET_INTERVAL
+        if (idle && npc.kind === NpcKind.PERSON && setBlock) tryMineNearby(npc, getBlock, setBlock)
       }
     }
 
@@ -222,7 +284,8 @@ export function updateNpcs(rawDt: number, getBlock: GetBlock, playerPos?: Vec3):
     const dz = npc.target.z - npc.position.z
     const dist = Math.hypot(dx, dz)
     const speed = chasing ? NPC_SPEED * CHASE_SPEED_MULTIPLIER : NPC_SPEED
-    if (dist > ARRIVAL_EPS) {
+    const wantsToMove = dist > ARRIVAL_EPS
+    if (wantsToMove) {
       npc.velocity.x = (dx / dist) * speed
       npc.velocity.z = (dz / dist) * speed
     } else {
@@ -236,6 +299,18 @@ export function updateNpcs(rawDt: number, getBlock: GetBlock, playerPos?: Vec3):
     result.position.z = Math.min(Math.max(result.position.z, 0), WORLD_SIZE_Z - EDGE_EPS)
     npc.position = result.position
     npc.velocity = result.velocity
+
+    if (wantsToMove && Math.hypot(npc.velocity.x, npc.velocity.z) < speed * STUCK_SPEED_RATIO) {
+      npc.stuckTimer += dt
+      if (result.onGround) npc.velocity.y = NPC_JUMP_VELOCITY // takes effect next frame's resolve, same as the player's own jump
+      if (npc.stuckTimer > STUCK_RETARGET_THRESHOLD) {
+        npc.target = pickTarget() // jumping alone isn't clearing it — try somewhere else instead
+        npc.retargetTimer = WANDER_RETARGET_INTERVAL
+        npc.stuckTimer = 0
+      }
+    } else {
+      npc.stuckTimer = 0
+    }
 
     npc.mesh.position.set(npc.position.x, npc.position.y + NPC_HEIGHT / 2, npc.position.z)
   }

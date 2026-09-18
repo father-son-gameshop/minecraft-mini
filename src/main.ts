@@ -4,12 +4,19 @@ import { World, WORLD_SIZE_X, WORLD_SIZE_Z, BlockType } from './world'
 import { PlayerController } from './player'
 import { updateDayNight } from './daynight'
 import { setupInteraction, setSelectedItem, resolveHotbarSelection } from './interact'
-import { createHotbar, setupHotbarInput, setSlots, setActiveSlot } from './inventory'
+import { addItem, createHotbar, setupHotbarInput, setSlots, setActiveSlot } from './inventory'
+import { EquipmentType } from './items'
 import { createCraftingPanel, setupCraftingInput } from './crafting'
 import { initPersistence } from './persist'
 import { spawnNpcs, updateNpcs } from './npc'
 import { relightFromChangedBlocks } from './torch'
-import { checkPlayerDeath, checkNpcDeaths, applyHostileContactDamage, type SpawnPoint } from './combat'
+import {
+  checkPlayerDeath,
+  checkNpcDeaths,
+  applyHostileContactDamage,
+  regenPlayerHealth,
+  type SpawnPoint,
+} from './combat'
 import { updateProjectiles } from './projectile'
 import { createHealthHud, renderHealthHud } from './ui/healthbar'
 
@@ -62,7 +69,12 @@ if (saved !== null) {
   let spawnY = 63
   while (spawnY > 0 && world.getBlock(spawnX, spawnY, spawnZ) === BlockType.AIR) spawnY--
   player.setState({ x: spawnX, y: spawnY + 2, z: spawnZ, yaw: 0, pitch: 0 })
-  // inventory already starts empty (module-level init) — no explicit action needed here.
+
+  // Fresh-start default loadout, per direct player feedback (was empty).
+  addItem({ kind: 'equipment', equipmentType: EquipmentType.SPEAR })
+  for (let i = 0; i < 10; i++) addItem({ kind: 'block', blockType: BlockType.TORCH })
+  for (let i = 0; i < 100; i++) addItem({ kind: 'block', blockType: BlockType.GRASS })
+  for (let i = 0; i < 50; i++) addItem({ kind: 'block', blockType: BlockType.DIRT })
 }
 
 // Respawn point for player death (combat1-inv_plan.md §3): always "world-center column, right
@@ -107,13 +119,19 @@ function animate() {
   requestAnimationFrame(animate)
   const dt = clock.getDelta()
   player.update(dt)
-  updateNpcs(dt, (x, y, z) => world.getBlock(x, y, z), player.getState())
+  updateNpcs(
+    dt,
+    (x, y, z) => world.getBlock(x, y, z),
+    (x, y, z) => world.setBlock(x, y, z, BlockType.AIR),
+    player.getState(),
+  )
   applyHostileContactDamage(player, dt) // COMBAT-2: must run before the death checks below
   updateProjectiles(dt, (x, y, z) => world.getBlock(x, y, z), scene) // COMBAT-3: same ordering requirement
   // Ordering note (combat1-inv_plan.md §5, Challenge): any future damage-dealing hook (COMBAT-2/3)
   // must run before this point in the frame, so death detection/removal never lags a frame behind.
   checkPlayerDeath(player, respawnPoint)
   checkNpcDeaths(scene)
+  regenPlayerHealth(dt) // after death handling so a just-died frame doesn't also tick regen
   renderHealthHud()
   updateDayNight(clock.getElapsedTime(), scene, sun, ambientLight)
   world.update() // cheap no-op unless a chunk is dirty from a break/place (interact1-inv_plan.md §4)

@@ -17,6 +17,8 @@ import {
   getPlayerHealth,
   hasArmorEquipped,
   PLAYER_MAX_HEALTH,
+  REGEN_INTERVAL,
+  regenPlayerHealth,
   tryMeleeHit,
 } from './combat'
 
@@ -45,6 +47,10 @@ beforeEach(() => {
   // damagePlayer with overkill zeroes it, then checkPlayerDeath's death rule resets to max).
   damagePlayer(Number.POSITIVE_INFINITY)
   checkPlayerDeath(fakePlayer(), { x: 0, y: 0, z: 0 })
+  // regenTimer is also module-level state with no dedicated reset export — regenPlayerHealth's own
+  // "full health" branch resets it as a side effect, so one no-op call while health is at max
+  // (just set above) flushes any accumulated timer left over from a previous test.
+  regenPlayerHealth(0)
 })
 
 describe('applyDamage', () => {
@@ -121,6 +127,47 @@ describe('checkPlayerDeath / respawn', () => {
     expect(fired).toBe(true)
     expect(getPlayerHealth()).toBe(PLAYER_MAX_HEALTH)
     expect(player._state).toEqual({ x: 5, y: 6, z: 7, yaw: 0, pitch: 0 })
+  })
+})
+
+// Direct player feedback: "make it so you can slowly gain health."
+describe('regenPlayerHealth', () => {
+  it('does not add any health before a full REGEN_INTERVAL has accumulated', () => {
+    damagePlayer(10)
+    const before = getPlayerHealth()
+
+    regenPlayerHealth(REGEN_INTERVAL - 0.01)
+
+    expect(getPlayerHealth()).toBe(before)
+  })
+
+  it('adds exactly +1 HP once REGEN_INTERVAL seconds accumulate, carrying the remainder', () => {
+    damagePlayer(10)
+    const before = getPlayerHealth()
+
+    regenPlayerHealth(REGEN_INTERVAL * 0.6)
+    expect(getPlayerHealth()).toBe(before) // not yet — under one full interval
+
+    regenPlayerHealth(REGEN_INTERVAL * 0.4) // completes the interval (0.6 + 0.4 = 1.0x)
+    expect(getPlayerHealth()).toBe(before + 1)
+  })
+
+  it('never regenerates past PLAYER_MAX_HEALTH even with a huge accumulated dt', () => {
+    damagePlayer(1) // one point below max
+    expect(getPlayerHealth()).toBe(PLAYER_MAX_HEALTH - 1)
+
+    regenPlayerHealth(REGEN_INTERVAL * 50) // far more ticks' worth of time than needed
+
+    expect(getPlayerHealth()).toBe(PLAYER_MAX_HEALTH)
+  })
+
+  it('does not regenerate a dead player (health 0)', () => {
+    damagePlayer(Number.POSITIVE_INFINITY) // zeroes health; deliberately not calling checkPlayerDeath
+    expect(getPlayerHealth()).toBe(0)
+
+    regenPlayerHealth(REGEN_INTERVAL * 10)
+
+    expect(getPlayerHealth()).toBe(0)
   })
 })
 

@@ -64,6 +64,25 @@ export function damageNpc(npc: Npc, amount: number): number {
   return npc.health
 }
 
+// Passive health regen (direct player feedback: "make it so you can slowly gain health").
+export const REGEN_INTERVAL = 4 // seconds per +1 HP — deliberately slow, not a fast-heal exploit
+let regenTimer = 0
+
+/** Checked once per frame from main.ts's animate(), after damage/death handling. Ticks +1 HP every
+ *  REGEN_INTERVAL seconds while alive and below max; no-ops (and resets the timer, so regen always
+ *  starts counting fresh from 0 rather than an accumulated fractional carry) once dead or full. */
+export function regenPlayerHealth(dt: number): void {
+  if (playerHealth <= 0 || playerHealth >= PLAYER_MAX_HEALTH) {
+    regenTimer = 0
+    return
+  }
+  regenTimer += dt
+  while (regenTimer >= REGEN_INTERVAL && playerHealth < PLAYER_MAX_HEALTH) {
+    playerHealth = Math.min(PLAYER_MAX_HEALTH, playerHealth + 1)
+    regenTimer -= REGEN_INTERVAL
+  }
+}
+
 /** Checked once per frame from main.ts's animate(), after updateNpcs(). Removes every NPC whose
  *  health has reached 0 from both the scene and NPC-1's live list. Iterates a snapshot, not the
  *  live array directly, since removeNpc() splices the live array in place. */
