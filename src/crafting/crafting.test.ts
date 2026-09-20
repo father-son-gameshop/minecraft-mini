@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { BlockType } from '../world'
 import { BLOCK_MAX_STACK, itemsEqual, maxStackFor } from '../items'
-import { addItem, getSlots, removeFromActiveSlot, setActiveSlot } from '../inventory'
+import { addItem, getSlots, removeFromActiveSlot, setActiveSlot, SLOT_COUNT } from '../inventory'
 import { canCraft, craft } from './crafting'
 import { RECIPES } from './recipes'
 
@@ -28,7 +28,7 @@ const dirtToStone = RECIPES.find((r) => r.id === 'dirt-to-stone')!
 const grassDirtToWood = RECIPES.find((r) => r.id === 'grass-dirt-to-wood')!
 const dirtToSand = RECIPES.find((r) => r.id === 'dirt-to-sand')!
 const woodToBow = RECIPES.find((r) => r.id === 'wood-to-bow')!
-const woodStoneToShovel = RECIPES.find((r) => r.id === 'wood-stone-to-shovel')!
+const cobblestoneToStoneChest = RECIPES.find((r) => r.id === 'cobblestone-to-stone-chest')!
 
 describe('canCraft / craft — matching case', () => {
   it('crafts when ingredients are sufficient, consuming exact inputs and producing exact output', () => {
@@ -89,12 +89,13 @@ describe('craft — output-capacity edge case (Challenge fix)', () => {
     // Slot 1: 1x GRASS, slot 2: 1x DIRT — satisfies the recipe's inputs.
     addItem(block(BlockType.GRASS))
     addItem(block(BlockType.DIRT))
-    // Slots 3-8 (6 remaining slots): pack full with STONE/LEAVES fillers (neither is an input or
-    // the output type) so there is no empty slot left to absorb the second WOOD unit.
-    for (let slot = 0; slot < 3; slot++) {
+    // Remaining slots (SLOT_COUNT - 3 already used): pack full with STONE/LEAVES fillers (neither
+    // is an input or the output type) so there is no empty slot left to absorb the second WOOD unit.
+    const fillerSlots = SLOT_COUNT - 3
+    for (let slot = 0; slot < Math.ceil(fillerSlots / 2); slot++) {
       for (let c = 0; c < BLOCK_MAX_STACK; c++) addItem(block(BlockType.STONE))
     }
-    for (let slot = 0; slot < 3; slot++) {
+    for (let slot = 0; slot < Math.floor(fillerSlots / 2); slot++) {
       for (let c = 0; c < BLOCK_MAX_STACK; c++) addItem(block(BlockType.LEAVES))
     }
 
@@ -156,35 +157,36 @@ describe('canCraft / craft — new equipment recipe (wood-to-bow)', () => {
 // VERIFY (Phase 8) adversarial addition — not in IMPL's own test file. IMPL's crafting tests only
 // exercised the basic matching case for new content. This exercises the output-capacity check
 // (crafting.ts's Challenge-fixed generalization to per-type maxStackFor) specifically against a
-// maxStack=1 equipment type: a player already holding one shovel (maxStack=1, so that slot has
-// zero room for a second) with no empty slot elsewhere must have the craft refused, not silently
-// stack a 2nd shovel into the same slot or discard it.
+// maxStack=1 equipment type: a player already holding one stone chest (maxStack=1 — armor doesn't
+// stack even though tools/weapons now do, per direct player feedback) with no empty slot elsewhere
+// must have the craft refused, not silently stack a 2nd chest into the same slot or discard it.
 describe('craft — low-maxStack equipment output capacity (generalized Challenge-fix check)', () => {
-  it('refuses a shovel recipe when the player already holds one shovel (maxStack=1) and has no empty slot', () => {
-    // Slot 0: one shovel already held — maxStackFor(shovel) === 1, so this slot has zero room.
-    addItem({ kind: 'equipment', equipmentType: 'shovel' })
-    // Slots 1-2: exact ingredients for another shovel (1x WOOD, 1x STONE).
-    addItem(block(BlockType.WOOD))
-    addItem(block(BlockType.STONE))
-    // Slots 3-8 (6 remaining slots): pack full with LEAVES/GRASS fillers so no empty slot remains.
-    for (let slot = 0; slot < 3; slot++) {
+  it('refuses a stone-chest recipe when the player already holds one (maxStack=1) and has no empty slot', () => {
+    // Slot 0: one stone chest already held — maxStackFor(stone-chest) === 1, so this slot has zero room.
+    addItem({ kind: 'equipment', equipmentType: 'stone-chest' })
+    // Slot 1: exact ingredients for another stone chest (2x COBBLESTONE, one stack — one slot).
+    addItem(block(BlockType.COBBLESTONE))
+    addItem(block(BlockType.COBBLESTONE))
+    // Remaining slots (SLOT_COUNT - 2 already used): pack full with LEAVES/GRASS fillers so no
+    // empty slot remains.
+    const fillerSlots = SLOT_COUNT - 2
+    for (let slot = 0; slot < Math.ceil(fillerSlots / 2); slot++) {
       for (let c = 0; c < BLOCK_MAX_STACK; c++) addItem(block(BlockType.LEAVES))
     }
-    for (let slot = 0; slot < 3; slot++) {
+    for (let slot = 0; slot < Math.floor(fillerSlots / 2); slot++) {
       for (let c = 0; c < BLOCK_MAX_STACK; c++) addItem(block(BlockType.GRASS))
     }
 
     expect(getSlots().every((s) => s !== null)).toBe(true)
-    expect(canCraft(woodStoneToShovel)).toBe(true)
+    expect(canCraft(cobblestoneToStoneChest)).toBe(true)
 
-    expect(craft(woodStoneToShovel)).toBe(false)
+    expect(craft(cobblestoneToStoneChest)).toBe(false)
 
-    // Nothing consumed: the ingredients are all still present, and there's still exactly one shovel.
+    // Nothing consumed: the ingredients are all still present, and there's still exactly one stone chest.
     const slots = getSlots()
-    const shovelSlots = slots.filter((s) => s !== null && s.item.kind === 'equipment' && s.item.equipmentType === 'shovel')
-    expect(shovelSlots).toHaveLength(1)
-    expect(shovelSlots[0]!.count).toBe(1)
-    expect(slots.filter((s) => isBlock(s, BlockType.WOOD)).reduce((n, s) => n + s!.count, 0)).toBe(1)
-    expect(slots.some((s) => isBlock(s, BlockType.STONE))).toBe(true)
+    const chestSlots = slots.filter((s) => s !== null && s.item.kind === 'equipment' && s.item.equipmentType === 'stone-chest')
+    expect(chestSlots).toHaveLength(1)
+    expect(chestSlots[0]!.count).toBe(1)
+    expect(slots.filter((s) => isBlock(s, BlockType.COBBLESTONE)).reduce((n, s) => n + s!.count, 0)).toBe(2)
   })
 })

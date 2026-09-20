@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import type { Vec3, GetBlock } from '../player/collision'
 import { getNpcs } from '../npc'
 import { damageNpc } from '../combat'
-import { BlockType } from '../world'
+import { isPassable } from '../world'
 
 // Ranged combat: bow + arrow projectile (combat3-inv_plan.md, Challenge-confirmed). Reuses
 // COMBAT-1's damageNpc for all NPC damage — this module only decides *when* to call it.
@@ -63,7 +63,7 @@ function advanceProjectile(p: Projectile, frameDistance: number, getBlock: GetBl
     const bx = Math.floor(p.position.x)
     const by = Math.floor(p.position.y)
     const bz = Math.floor(p.position.z)
-    if (getBlock(bx, by, bz) !== BlockType.AIR) return 'hit' // terrain — despawn, no damage
+    if (!isPassable(getBlock(bx, by, bz))) return 'hit' // terrain — despawn, no damage (open doors don't stop arrows)
 
     for (const npc of getNpcs()) {
       const d = Math.hypot(
@@ -72,7 +72,7 @@ function advanceProjectile(p: Projectile, frameDistance: number, getBlock: GetBl
         p.position.z - npc.mesh.position.z,
       )
       if (d <= HIT_RADIUS) {
-        damageNpc(npc, ARROW_DAMAGE) // COMBAT-1's real function — no separate damage logic
+        damageNpc(npc, ARROW_DAMAGE, p.position) // COMBAT-1's real function — no separate damage logic
         return 'hit'
       }
     }

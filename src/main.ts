@@ -1,24 +1,33 @@
 import * as THREE from 'three'
 import './style.css'
-import { World, WORLD_SIZE_X, WORLD_SIZE_Z, BlockType } from './world'
+import { World, WORLD_SIZE_X, WORLD_SIZE_Z, BlockType, buildHouse } from './world'
 import { PlayerController } from './player'
 import { updateDayNight } from './daynight'
-import { setupInteraction, setSelectedItem, resolveHotbarSelection } from './interact'
+import {
+  setupInteraction,
+  setSelectedItem,
+  resolveHotbarSelection,
+  selectedItem,
+  tickBreakProgress,
+  getBreakProgress,
+} from './interact'
 import { addItem, createHotbar, setupHotbarInput, setSlots, setActiveSlot } from './inventory'
 import { EquipmentType } from './items'
 import { createCraftingPanel, setupCraftingInput } from './crafting'
 import { initPersistence } from './persist'
 import { spawnNpcs, updateNpcs } from './npc'
-import { relightFromChangedBlocks } from './torch'
+import { relightFromChangedBlocks, updateHeldLight } from './torch'
 import {
   checkPlayerDeath,
   checkNpcDeaths,
   applyHostileContactDamage,
+  applyHostileNpcContactDamage,
   regenPlayerHealth,
   type SpawnPoint,
 } from './combat'
 import { updateProjectiles } from './projectile'
 import { createHealthHud, renderHealthHud } from './ui/healthbar'
+import { createMiningHud, renderMiningHud } from './ui/miningbar'
 
 const DEFAULT_SEED = 1337
 
@@ -50,7 +59,9 @@ const world = new World()
 const player = new PlayerController(camera, renderer.domElement, world, { x: 0, y: 0, z: 0 })
 
 const persistence = initPersistence(world, player)
-const saved = persistence.load()
+const saved = await persistence.load() // server-side save (save-server-plugin.ts) — top-level
+// await is fine here: main.ts is loaded as an ES module, and Vite's dev/build output targets
+// modern browsers that support it natively.
 
 if (saved !== null) {
   world.generateWorld(saved.seed)
@@ -85,6 +96,13 @@ let respawnY = 63
 while (respawnY > 0 && world.getBlock(respawnX, respawnY, respawnZ) === BlockType.AIR) respawnY--
 const respawnPoint: SpawnPoint = { x: respawnX, y: respawnY + 2, z: respawnZ }
 
+// A house near spawn, per direct player feedback ("build me a new big house... it needs to be
+// beautiful"). Runs unconditionally (both fresh-start and loaded-save) — setBlock's writes are
+// idempotent and captured in getChangedBlocks() like any player edit, so this doesn't wipe
+// anything from an existing save, it just (re)stamps the same structure in place.
+buildHouse(world, respawnX + 6, respawnZ + 6)
+relightFromChangedBlocks(world.getChangedBlocks(), scene) // lights buildHouse's torches too — idempotent
+
 world.update() // builds initial geometry for every chunk
 for (const mesh of world.getSceneObjects()) scene.add(mesh)
 
@@ -101,6 +119,7 @@ createCraftingPanel(document.body)
 setupCraftingInput()
 
 createHealthHud(document.body)
+createMiningHud(document.body)
 
 const resetButton = document.createElement('button')
 resetButton.textContent = 'Reset World'
@@ -119,6 +138,8 @@ function animate() {
   requestAnimationFrame(animate)
   const dt = clock.getDelta()
   player.update(dt)
+  tickBreakProgress(player, world, dt) // must run after player.update() — needs this frame's view
+  renderMiningHud(getBreakProgress())
   updateNpcs(
     dt,
     (x, y, z) => world.getBlock(x, y, z),
@@ -126,6 +147,7 @@ function animate() {
     player.getState(),
   )
   applyHostileContactDamage(player, dt) // COMBAT-2: must run before the death checks below
+  applyHostileNpcContactDamage(dt) // NPCs fighting each other — same ordering requirement
   updateProjectiles(dt, (x, y, z) => world.getBlock(x, y, z), scene) // COMBAT-3: same ordering requirement
   // Ordering note (combat1-inv_plan.md §5, Challenge): any future damage-dealing hook (COMBAT-2/3)
   // must run before this point in the frame, so death detection/removal never lags a frame behind.
@@ -133,6 +155,8 @@ function animate() {
   checkNpcDeaths(scene)
   regenPlayerHealth(dt) // after death handling so a just-died frame doesn't also tick regen
   renderHealthHud()
+  const isHoldingTorch = selectedItem.kind === 'block' && selectedItem.blockType === BlockType.TORCH
+  updateHeldLight(isHoldingTorch, player.getView().position, scene)
   updateDayNight(clock.getElapsedTime(), scene, sun, ambientLight)
   world.update() // cheap no-op unless a chunk is dirty from a break/place (interact1-inv_plan.md §4)
   renderer.render(scene, camera)

@@ -3,7 +3,7 @@ export {
   isValidSaveData,
   deserialize,
   serialize,
-  SAVE_KEY,
+  SAVE_ROUTE,
   SAVE_VERSION,
   type SaveData,
   type Persistence,

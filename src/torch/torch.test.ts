@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type * as THREE from 'three'
-import { createLight, relightFromChangedBlocks, removeLightAt } from './torch'
+import { createLight, relightFromChangedBlocks, removeLightAt, updateHeldLight } from './torch'
 import { BlockType, type ChangedBlock } from '../world/types'
 
 // Pure position-tracking logic only — real THREE.PointLight objects are still constructed (the
@@ -85,5 +85,61 @@ describe('torch light tracking', () => {
     expect(light.position.x).toBeCloseTo(4.5)
     expect(light.position.y).toBeCloseTo(5.5)
     expect(light.position.z).toBeCloseTo(6.5)
+  })
+})
+
+// Direct player feedback: "as long as you are holding a torch you can provide light around you."
+describe('updateHeldLight', () => {
+  // heldLight is module-level state, shared across every `it` in this file — drain it onto a
+  // throwaway scene before each test so a light left over from a previous test doesn't pollute
+  // this test's own scene.add/remove call counts.
+  function resetHeldLight(): void {
+    updateHeldLight(false, { x: 0, y: 0, z: 0 }, makeFakeScene())
+  }
+
+  it('adds a light to the scene the moment isHoldingTorch becomes true', () => {
+    resetHeldLight()
+    const scene = makeFakeScene()
+    updateHeldLight(true, { x: 1, y: 2, z: 3 }, scene)
+    expect(scene.add).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves the existing light instead of adding a second one on repeated calls while still holding', () => {
+    resetHeldLight()
+    const scene = makeFakeScene()
+    updateHeldLight(true, { x: 1, y: 2, z: 3 }, scene)
+    updateHeldLight(true, { x: 4, y: 5, z: 6 }, scene)
+
+    expect(scene.add).toHaveBeenCalledTimes(1) // still exactly one light
+    const light = (scene.add as unknown as { mock: { calls: [THREE.PointLight][] } }).mock.calls[0][0]
+    expect(light.position.x).toBeCloseTo(4)
+    expect(light.position.y).toBeCloseTo(5)
+    expect(light.position.z).toBeCloseTo(6)
+  })
+
+  it('removes the light the moment isHoldingTorch becomes false', () => {
+    resetHeldLight()
+    const scene = makeFakeScene()
+    updateHeldLight(true, { x: 1, y: 2, z: 3 }, scene)
+    updateHeldLight(false, { x: 1, y: 2, z: 3 }, scene)
+    expect(scene.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('is a no-op when not holding and no light exists yet', () => {
+    resetHeldLight()
+    const scene = makeFakeScene()
+    updateHeldLight(false, { x: 0, y: 0, z: 0 }, scene)
+    expect(scene.add).not.toHaveBeenCalled()
+    expect(scene.remove).not.toHaveBeenCalled()
+  })
+
+  it('re-adds a light after switching away and back to holding a torch', () => {
+    resetHeldLight()
+    const scene = makeFakeScene()
+    updateHeldLight(true, { x: 1, y: 1, z: 1 }, scene)
+    updateHeldLight(false, { x: 1, y: 1, z: 1 }, scene)
+    updateHeldLight(true, { x: 2, y: 2, z: 2 }, scene)
+    expect(scene.add).toHaveBeenCalledTimes(2)
+    expect(scene.remove).toHaveBeenCalledTimes(1)
   })
 })

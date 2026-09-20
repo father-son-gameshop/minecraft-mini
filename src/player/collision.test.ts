@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveCollision, type GetBlock } from './collision'
+import { BlockType } from '../world'
 
 const HITBOX = { width: 0.6, height: 1.8 }
 const SOLID = 1
@@ -48,6 +49,84 @@ describe('resolveCollision', () => {
 
     // Player's hitbox (half-width 0.3) must never overlap the wall block starting at x=5.
     expect(position.x + HITBOX.width / 2).toBeLessThanOrEqual(5)
+    expect(velocity.x).toBe(0)
+  })
+
+  // Direct player feedback: "make doors so nobody gets in your house too easily" implies the
+  // reverse too — YOUR open door has to actually let you through, not just look open.
+  it('walks straight through an open door (DOOR_OPEN) instead of being blocked like a solid wall', () => {
+    const openDoorAndFloor: GetBlock = (x, y, _z) => (y === 0 ? SOLID : x === 5 ? BlockType.DOOR_OPEN : AIR)
+
+    let position = { x: 4, y: 1, z: 0 }
+    let velocity = { x: 4.3, y: 0, z: 0 }
+    const dt = 1 / 60
+
+    for (let i = 0; i < 120; i++) {
+      const result = resolveCollision(position, velocity, dt, HITBOX, openDoorAndFloor)
+      position = result.position
+      velocity = result.velocity
+    }
+
+    expect(position.x).toBeGreaterThan(5) // walked straight past where the wall test stops dead
+    expect(velocity.x).not.toBe(0)
+  })
+
+  it('blocks movement into a CLOSED door (DOOR) exactly like any other solid block', () => {
+    const closedDoorAndFloor: GetBlock = (x, y, _z) => (y === 0 ? SOLID : x === 5 ? BlockType.DOOR : AIR)
+
+    let position = { x: 4, y: 1, z: 0 }
+    let velocity = { x: 4.3, y: 0, z: 0 }
+    const dt = 1 / 60
+
+    for (let i = 0; i < 120; i++) {
+      const result = resolveCollision(position, velocity, dt, HITBOX, closedDoorAndFloor)
+      position = result.position
+      velocity = result.velocity
+    }
+
+    expect(position.x + HITBOX.width / 2).toBeLessThanOrEqual(5)
+    expect(velocity.x).toBe(0)
+  })
+
+  // Direct player feedback: "how do I get up to a second layer... make it so I can create
+  // something called stairs" — walking into a single-block-tall rise with clear headroom above it
+  // (e.g. a STAIRS block) steps you up onto it instead of stopping, no jump needed.
+  it('auto-steps up a single-block rise with clear headroom, instead of blocking horizontal movement', () => {
+    // A 1-block step at x=5 (only y=1 is solid there — headroom above is clear), floor at y=0.
+    const stepAndFloor: GetBlock = (x, y, _z) => (y === 0 || (x === 5 && y === 1) ? SOLID : AIR)
+
+    let position = { x: 4, y: 1, z: 0 } // standing on the floor, just short of the step
+    let velocity = { x: 4.3, y: 0, z: 0 }
+    const dt = 1 / 60
+
+    for (let i = 0; i < 120; i++) {
+      const result = resolveCollision(position, velocity, dt, HITBOX, stepAndFloor)
+      position = result.position
+      velocity = result.velocity
+    }
+
+    // Climbed onto the step (feet at y=2, on top of the y=1 block) and kept moving past x=5.
+    expect(position.y).toBeCloseTo(2, 10)
+    expect(position.x).toBeGreaterThan(5)
+    expect(velocity.x).not.toBe(0)
+  })
+
+  it('does NOT auto-step when there is no headroom above the obstruction (a genuine multi-block wall)', () => {
+    // Same step at x=5, but now y=2 is ALSO solid there — no room to stand on top.
+    const blockedStep: GetBlock = (x, y, _z) => (y === 0 || (x === 5 && (y === 1 || y === 2)) ? SOLID : AIR)
+
+    let position = { x: 4, y: 1, z: 0 }
+    let velocity = { x: 4.3, y: 0, z: 0 }
+    const dt = 1 / 60
+
+    for (let i = 0; i < 120; i++) {
+      const result = resolveCollision(position, velocity, dt, HITBOX, blockedStep)
+      position = result.position
+      velocity = result.velocity
+    }
+
+    expect(position.x + HITBOX.width / 2).toBeLessThanOrEqual(5)
+    expect(position.y).toBeCloseTo(1, 10) // never climbed
     expect(velocity.x).toBe(0)
   })
 

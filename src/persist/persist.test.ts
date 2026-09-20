@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BlockType, type World } from '../world'
 import type { EquipmentItem } from '../items'
 import type { PlayerController } from '../player'
-import { deserialize, initPersistence, isValidSaveData, serialize, SAVE_KEY, SAVE_VERSION, type SaveData } from './persist'
+import { deserialize, initPersistence, isValidSaveData, serialize, SAVE_ROUTE, SAVE_VERSION, type SaveData } from './persist'
 
 function makeSaveData(): SaveData {
   return {
@@ -124,50 +124,137 @@ describe('persist — ITEMS-1 generalized-slot validation', () => {
   })
 })
 
-// Found during manual playtest: clicking "Reset World" visibly did nothing — the game reloaded
-// with the exact same save intact. Root cause: initPersistence() wires `save` to 'beforeunload' at
-// startup for the normal "don't lose progress on tab close" case, but reset()'s own
-// window.location.reload() call ALSO fires 'beforeunload' — re-persisting the just-removed save a
-// moment before the reload actually happens. reset() must detach that listener first.
+function fakeWorld(changedBlocks: SaveData['changedBlocks'] = []): World {
+  return { getChangedBlocks: () => changedBlocks } as unknown as World
+}
+function fakePlayer(state: SaveData['player'] = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }): PlayerController {
+  return { getState: () => state } as unknown as PlayerController
+}
+function stubBrowserScaffolding(listeners = new Map<string, () => void>()) {
+  const reload = vi.fn()
+  vi.stubGlobal('window', {
+    addEventListener: (type: string, cb: () => void) => listeners.set(type, cb),
+    removeEventListener: (type: string) => listeners.delete(type),
+    location: { reload },
+  })
+  vi.stubGlobal('setInterval', vi.fn()) // don't let the real 5s autosave interval fire in-test
+  return { listeners, reload }
+}
+
+describe('initPersistence — save()', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('sends a beacon to SAVE_ROUTE as a JSON Blob', () => {
+    const sendBeacon = vi.fn()
+    vi.stubGlobal('navigator', { sendBeacon })
+    stubBrowserScaffolding()
+
+    const { save } = initPersistence(fakeWorld(), fakePlayer())
+    save()
+
+    expect(sendBeacon).toHaveBeenCalledOnce()
+    const [url, blob] = sendBeacon.mock.calls[0]
+    expect(url).toBe(SAVE_ROUTE)
+    expect(blob).toBeInstanceOf(Blob)
+    expect((blob as Blob).type).toBe('application/json')
+  })
+
+  it('the beacon payload round-trips through deserialize back to the current world/player state', async () => {
+    const sendBeacon = vi.fn()
+    vi.stubGlobal('navigator', { sendBeacon })
+    stubBrowserScaffolding()
+
+    const changedBlocks = [{ x: 1, y: 2, z: 3, type: BlockType.STONE }]
+    const playerState = { x: 5, y: 10, z: 15, yaw: 0.5, pitch: -0.2 }
+    const { save } = initPersistence(fakeWorld(changedBlocks), fakePlayer(playerState))
+    save()
+
+    const blob = sendBeacon.mock.calls[0][1] as Blob
+    const data = deserialize(await blob.text())
+    expect(data).not.toBeNull()
+    expect(data!.changedBlocks).toEqual(changedBlocks)
+    expect(data!.player).toEqual(playerState)
+  })
+})
+
+describe('initPersistence — load()', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('returns null when the server has no save yet (404)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, text: async () => '' }) as Response))
+    stubBrowserScaffolding()
+
+    const { load } = initPersistence(fakeWorld(), fakePlayer())
+    expect(await load()).toBeNull()
+  })
+
+  it('returns null (falls back to fresh start) when the dev server is unreachable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('network down')
+      }),
+    )
+    stubBrowserScaffolding()
+
+    const { load } = initPersistence(fakeWorld(), fakePlayer())
+    expect(await load()).toBeNull()
+  })
+
+  it('returns the validated SaveData the server responds with', async () => {
+    const data = makeSaveData()
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, text: async () => serialize(data) }) as Response))
+    stubBrowserScaffolding()
+
+    const { load } = initPersistence(fakeWorld(), fakePlayer())
+    expect(await load()).toEqual(data)
+  })
+})
+
+// Found during manual playtest (localStorage era — same root cause applies now): clicking "Reset
+// World" visibly did nothing — the game reloaded with the exact same save intact. Root cause:
+// initPersistence() wires `save` to 'beforeunload' at startup for the normal "don't lose progress
+// on tab close" case, but reset()'s own window.location.reload() call ALSO fires 'beforeunload' —
+// re-persisting the just-removed save a moment before the reload actually happens. reset() must
+// detach that listener first.
 describe('initPersistence — reset()', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
 
-  function fakeWorld(): World {
-    return { getChangedBlocks: () => [] } as unknown as World
-  }
-  function fakePlayer(): PlayerController {
-    return { getState: () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }) } as unknown as PlayerController
-  }
-
-  it('detaches its own beforeunload save listener before reloading, so a real reload cannot resurrect the removed save', () => {
-    const listeners = new Map<string, () => void>()
-    const store = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      setItem: (k: string, v: string) => store.set(k, v),
-      getItem: (k: string) => store.get(k) ?? null,
-      removeItem: (k: string) => store.delete(k),
+  it('detaches its own beforeunload save listener before reloading, so a real reload cannot resurrect the removed save', async () => {
+    let saved: string | null = 'stale-save'
+    const sendBeacon = vi.fn(() => {
+      saved = 'resurrected' // what a still-attached save() would do if it fired
     })
-    const reload = vi.fn()
-    vi.stubGlobal('window', {
-      addEventListener: (type: string, cb: () => void) => listeners.set(type, cb),
-      removeEventListener: (type: string) => listeners.delete(type),
-      location: { reload },
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        saved = null
+        return { ok: true, status: 204, text: async () => '' } as Response
+      }
+      return saved === null
+        ? ({ ok: false, status: 404, text: async () => '' } as Response)
+        : ({ ok: true, status: 200, text: async () => saved } as Response)
     })
-    vi.stubGlobal('setInterval', vi.fn()) // don't let the real 5s autosave interval fire in-test
+    vi.stubGlobal('navigator', { sendBeacon })
+    vi.stubGlobal('fetch', fetchMock)
+    const { listeners, reload } = stubBrowserScaffolding()
 
     const { reset } = initPersistence(fakeWorld(), fakePlayer())
-    store.set(SAVE_KEY, 'stale-save') // simulate a save already present before reset
 
-    reset()
+    await reset()
 
-    expect(store.has(SAVE_KEY)).toBe(false)
+    expect(saved).toBeNull() // DELETE actually went through
     expect(reload).toHaveBeenCalledOnce()
 
     // Simulate what a real reload() triggers in a browser — the beforeunload event firing. Before
-    // the fix, this would call the still-attached save() and resurrect the just-removed key.
+    // the fix, this would call the still-attached save() and resurrect the just-removed save.
     listeners.get('beforeunload')?.()
-    expect(store.has(SAVE_KEY)).toBe(false)
+    expect(sendBeacon).not.toHaveBeenCalled()
+    expect(saved).toBeNull()
   })
 })

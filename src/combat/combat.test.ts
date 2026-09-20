@@ -9,6 +9,7 @@ import { addItem, getSlots, removeFromActiveSlot, setActiveSlot } from '../inven
 import {
   applyDamage,
   applyHostileContactDamage,
+  applyHostileNpcContactDamage,
   ARMOR_DAMAGE_REDUCTION,
   checkNpcDeaths,
   checkPlayerDeath,
@@ -177,6 +178,22 @@ describe('damageNpc', () => {
     expect(damageNpc(npc, 5)).toBe(15)
     expect(damageNpc(npc, 100)).toBe(0)
     expect(damageNpc(npc, 5)).toBe(0) // idempotent once dead
+  })
+
+  // "Make them respond" — direct player feedback: a hit that doesn't kill marks the NPC as
+  // fleeing the source (npc.ts's markNpcHurt/updateNpcs actually does the running).
+  it('marks a surviving NPC as fleeing the given sourcePos', () => {
+    const npc = { health: 20, fleeTimer: 0, fleeFrom: null } as unknown as Npc
+    damageNpc(npc, 5, { x: 3, z: 4 })
+    expect(npc.fleeTimer).toBeGreaterThan(0)
+    expect(npc.fleeFrom).toEqual({ x: 3, z: 4 })
+  })
+
+  it('does not mark a killed NPC as fleeing', () => {
+    const npc = { health: 5, fleeTimer: 0, fleeFrom: null } as unknown as Npc
+    damageNpc(npc, 100, { x: 3, z: 4 })
+    expect(npc.fleeTimer).toBe(0)
+    expect(npc.fleeFrom).toBeNull()
   })
 })
 
@@ -383,5 +400,42 @@ describe('applyHostileContactDamage', () => {
     applyHostileContactDamage(outOfRange, 0.1) // still 0.9s of active cooldown left — no reset
     applyHostileContactDamage(inRange, 0.1) // still within the original 1s window — must NOT tick again
     expect(getPlayerHealth()).toBe(before - CONTACT_DAMAGE) // exactly one tick, not two
+  })
+})
+
+// "They can also fight each other" — direct player feedback. Same cooldown/range shape as
+// applyHostileContactDamage above, just hostile-NPC-vs-non-hostile-NPC instead of vs. the player.
+describe('applyHostileNpcContactDamage', () => {
+  const flatFloor: GetBlock = (_x, y, _z) => (y === 0 ? 1 : 0)
+  const CONTACT_DAMAGE = 5 // mirrored from combat.ts, same as the block above
+
+  it('damages a nearby non-hostile NPC from a hostile NPC once in contact range', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const hostile = npcs.find((n) => n.hostile)!
+    const prey = npcs.find((n) => !n.hostile)!
+    prey.position = { x: hostile.position.x, y: hostile.position.y, z: hostile.position.z + 0.5 }
+
+    applyHostileNpcContactDamage(0)
+    expect(prey.health).toBe(20 - CONTACT_DAMAGE)
+  })
+
+  it('never damages another hostile NPC standing at contact range (hostiles only prey on non-hostiles)', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const [a, b] = npcs.filter((n) => n.hostile)
+    b.position = { x: a.position.x, y: a.position.y, z: a.position.z + 0.5 }
+
+    applyHostileNpcContactDamage(0)
+    expect(a.health).toBe(20)
+    expect(b.health).toBe(20)
+  })
+
+  it('does not damage a non-hostile NPC outside CONTACT_RANGE', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const hostile = npcs.find((n) => n.hostile)!
+    const prey = npcs.find((n) => !n.hostile)!
+    prey.position = { x: hostile.position.x, y: hostile.position.y, z: hostile.position.z + 5 }
+
+    applyHostileNpcContactDamage(0)
+    expect(prey.health).toBe(20)
   })
 })

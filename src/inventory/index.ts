@@ -7,6 +7,7 @@ export {
   getActiveIndex,
   removeItemsOfItem,
   setSlots,
+  SLOT_COUNT,
   type InventorySlot,
   type Slot,
 } from './inventory'

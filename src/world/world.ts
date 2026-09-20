@@ -213,9 +213,14 @@ export class World {
     }
   }
 
-  /** The 16 chunk THREE.Mesh objects (one per chunk in the fixed 4x4 grid). Call once at startup
-   *  and add each to the scene — the Mesh references are stable for the World's lifetime. */
+  /** Every chunk's opaque mesh, followed by every chunk's glass mesh — call once at startup and
+   *  add each to the scene. Opaque meshes keep their original per-chunk order and come first (not
+   *  interleaved with glass meshes), so index N still means "chunk N's opaque mesh", same as
+   *  before glass got a mesh of its own — existing index-based lookups (e.g. world.test.ts's
+   *  neighbor-chunk-mesh check) don't need to know glass meshes exist at all. The Mesh references
+   *  are stable for the World's lifetime. */
   getSceneObjects(): THREE.Mesh[] {
-    return Array.from(this.chunks.values()).map((chunk) => chunk.mesh)
+    const chunks = Array.from(this.chunks.values())
+    return [...chunks.map((c) => c.mesh), ...chunks.map((c) => c.glassMesh)]
   }
 }

@@ -69,12 +69,43 @@ export const RECIPES: Recipe[] = [
     output: { item: { kind: 'block', blockType: BlockType.TORCH }, count: 4 },
   },
   {
+    id: 'wood-stone-to-stairs',
+    inputs: [
+      { item: { kind: 'block', blockType: BlockType.WOOD }, count: 1 },
+      { item: { kind: 'block', blockType: BlockType.STONE }, count: 1 },
+    ],
+    output: { item: { kind: 'block', blockType: BlockType.STAIRS }, count: 4 },
+  },
+  {
+    id: 'wood-to-door',
+    inputs: [{ item: { kind: 'block', blockType: BlockType.WOOD }, count: 2 }],
+    output: { item: { kind: 'block', blockType: BlockType.DOOR }, count: 1 },
+  },
+  {
+    // Deliberately the priciest block recipe in the game — "super strong" per direct player
+    // feedback should also mean "not something you can churn out for free."
+    id: 'cobblestone-stone-to-obsidian',
+    inputs: [
+      { item: { kind: 'block', blockType: BlockType.COBBLESTONE }, count: 3 },
+      { item: { kind: 'block', blockType: BlockType.STONE }, count: 1 },
+    ],
+    output: { item: { kind: 'block', blockType: BlockType.OBSIDIAN }, count: 1 },
+  },
+  {
     id: 'wood-stone-to-shovel',
     inputs: [
       { item: { kind: 'block', blockType: BlockType.WOOD }, count: 1 },
       { item: { kind: 'block', blockType: BlockType.STONE }, count: 1 },
     ],
     output: { item: { kind: 'equipment', equipmentType: EquipmentType.SHOVEL }, count: 1 },
+  },
+  {
+    id: 'wood-stone-to-pickaxe',
+    inputs: [
+      { item: { kind: 'block', blockType: BlockType.WOOD }, count: 1 },
+      { item: { kind: 'block', blockType: BlockType.STONE }, count: 2 },
+    ],
+    output: { item: { kind: 'equipment', equipmentType: EquipmentType.PICKAXE }, count: 1 },
   },
   {
     id: 'wood-to-bow',
@@ -98,6 +129,14 @@ export const RECIPES: Recipe[] = [
     output: { item: { kind: 'equipment', equipmentType: EquipmentType.SPEAR }, count: 1 },
   },
   {
+    id: 'cobblestone-wood-to-sword',
+    inputs: [
+      { item: { kind: 'block', blockType: BlockType.COBBLESTONE }, count: 2 },
+      { item: { kind: 'block', blockType: BlockType.WOOD }, count: 1 },
+    ],
+    output: { item: { kind: 'equipment', equipmentType: EquipmentType.SWORD }, count: 1 },
+  },
+  {
     id: 'cobblestone-to-stone-chest',
     inputs: [{ item: { kind: 'block', blockType: BlockType.COBBLESTONE }, count: 2 }],
     output: { item: { kind: 'equipment', equipmentType: EquipmentType.STONE_CHEST }, count: 1 },
@@ -115,6 +154,10 @@ const BLOCK_NAMES: Record<BlockType, string> = {
   [BlockType.COBBLESTONE]: 'COBBLESTONE',
   [BlockType.GLASS]: 'GLASS',
   [BlockType.TORCH]: 'TORCH',
+  [BlockType.STAIRS]: 'STAIRS',
+  [BlockType.DOOR]: 'DOOR',
+  [BlockType.DOOR_OPEN]: 'DOOR (open)',
+  [BlockType.OBSIDIAN]: 'OBSIDIAN',
 }
 
 function describeItem(item: Item): string {

@@ -4,9 +4,16 @@ import { BlockType, type World } from '../world'
 import type { PlayerController } from '../player'
 import type { EquipmentItem } from '../items'
 import { BLOCK_MAX_STACK } from '../items'
-import { addItem, getSlots, removeFromActiveSlot, setActiveSlot, setSlots } from '../inventory'
+import { addItem, getSlots, removeFromActiveSlot, setActiveSlot, setSlots, SLOT_COUNT } from '../inventory'
 import { spawnNpcs } from '../npc'
-import { resolveHotbarSelection, selectedItem, setSelectedItem, setupInteraction } from './interact'
+import {
+  resolveHotbarSelection,
+  selectedItem,
+  setSelectedItem,
+  setupInteraction,
+  tickBreakProgress,
+  getBreakProgress,
+} from './interact'
 
 // This project's vitest environment is 'node' (vite.config.ts: "pure-logic tests only ... no
 // DOM/jsdom needed") — interact.ts's mousedown handler reads `document.pointerLockElement` and
@@ -84,7 +91,7 @@ function makeFakeCell() {
 describe('setupInteraction — break-action shovel yield bonus (TOOLS-1)', () => {
   function breakOneBlock() {
     const domElement = makeDomElement()
-    const cells = Array.from({ length: 9 }, () => makeFakeCell())
+    const cells = Array.from({ length: SLOT_COUNT }, () => makeFakeCell())
     vi.stubGlobal('document', {
       pointerLockElement: domElement,
       querySelectorAll: () => cells,
@@ -125,15 +132,15 @@ describe('setupInteraction — break-action shovel yield bonus (TOOLS-1)', () =>
 
   it('nets +1 (not +2) on a near-full inventory: existing stack at BLOCK_MAX_STACK-1 + zero empty slots (Config A)', () => {
     // Challenge-corrected config: the broken block's own stack at count=BLOCK_MAX_STACK-1 in slot
-    // 0, and all other 8 slots full (count=BLOCK_MAX_STACK, an unrelated item) so there is zero
-    // empty-slot headroom. This is the ONLY configuration that nets +1 — a lone empty slot instead
-    // nets +2 (a fresh stack has up to BLOCK_MAX_STACK units of room, so the 2nd addItem call tops
-    // up the slot the 1st call just created). Built via setSlots directly — addItem groups
-    // same-type units into one existing stack rather than spreading across slots, so a loop of
-    // addItem calls can't construct "8 separate full slots" on its own.
+    // 0, and all other SLOT_COUNT-1 slots full (count=BLOCK_MAX_STACK, an unrelated item) so there
+    // is zero empty-slot headroom. This is the ONLY configuration that nets +1 — a lone empty slot
+    // instead nets +2 (a fresh stack has up to BLOCK_MAX_STACK units of room, so the 2nd addItem
+    // call tops up the slot the 1st call just created). Built via setSlots directly — addItem
+    // groups same-type units into one existing stack rather than spreading across slots, so a loop
+    // of addItem calls can't construct "SLOT_COUNT-1 separate full slots" on its own.
     setSlots([
       { item: { kind: 'block', blockType: BlockType.STONE }, count: BLOCK_MAX_STACK - 1 },
-      ...Array.from({ length: 8 }, () => ({ item: { kind: 'block' as const, blockType: BlockType.DIRT }, count: BLOCK_MAX_STACK })),
+      ...Array.from({ length: SLOT_COUNT - 1 }, () => ({ item: { kind: 'block' as const, blockType: BlockType.DIRT }, count: BLOCK_MAX_STACK })),
     ])
     expect(countOf(BlockType.STONE)).toBe(BLOCK_MAX_STACK - 1)
 
@@ -179,7 +186,7 @@ describe('setupInteraction — melee hit via left-click (COMBAT-2)', () => {
     const before = npc.health
 
     const domElement = makeDomElement()
-    const cells = Array.from({ length: 9 }, () => makeFakeCell())
+    const cells = Array.from({ length: SLOT_COUNT }, () => makeFakeCell())
     vi.stubGlobal('document', {
       pointerLockElement: domElement,
       querySelectorAll: () => cells,
@@ -208,7 +215,7 @@ describe('setupInteraction — melee hit via left-click (COMBAT-2)', () => {
     spawnNpcs(() => AIR) // no floor — NPCs fall far away, out of MELEE_RANGE of the origin below
 
     const domElement = makeDomElement()
-    const cells = Array.from({ length: 9 }, () => makeFakeCell())
+    const cells = Array.from({ length: SLOT_COUNT }, () => makeFakeCell())
     vi.stubGlobal('document', {
       pointerLockElement: domElement,
       querySelectorAll: () => cells,
@@ -238,9 +245,9 @@ describe('setupInteraction — bow firing (COMBAT-3)', () => {
     return { kind: 'equipment', equipmentType: 'arrow' as never }
   }
 
-  function fireRightClick(scene: THREE.Scene) {
+  function fireRightClick(scene: THREE.Scene, worldGetBlock: () => BlockType = () => BlockType.AIR) {
     const domElement = makeDomElement()
-    const cells = Array.from({ length: 9 }, () => makeFakeCell())
+    const cells = Array.from({ length: SLOT_COUNT }, () => makeFakeCell())
     vi.stubGlobal('document', {
       pointerLockElement: domElement,
       querySelectorAll: () => cells,
@@ -248,9 +255,10 @@ describe('setupInteraction — bow firing (COMBAT-3)', () => {
     })
 
     const setBlock = vi.fn()
-    // raycastBlock (shared by both mouse buttons, ahead of the bow branch) needs a target within
-    // reach — same STONE-everywhere stub the place-rejection test above already uses.
-    const world = { getBlock: () => BlockType.STONE, setBlock } as unknown as World
+    // Bow firing no longer routes through raycastBlock at all (Challenge fix: it used to require a
+    // block within MAX_REACH just to fire, which silently broke shooting at open sky/a far NPC) —
+    // AIR-everywhere is the default here specifically to prove that.
+    const world = { getBlock: worldGetBlock, setBlock } as unknown as World
     const player = {
       getView: () => ({ position: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }),
     } as unknown as PlayerController
@@ -272,6 +280,21 @@ describe('setupInteraction — bow firing (COMBAT-3)', () => {
     expect(countOfArrows()).toBe(1) // exactly 1 consumed
     expect(scene.add).toHaveBeenCalledTimes(1) // projectile mesh spawned
     expect(setBlock).not.toHaveBeenCalled() // never falls through to block placement
+  })
+
+  // Challenge fix, direct player feedback ("how do you use the bow... they're not together" —
+  // right-click was silently doing nothing unless aimed at solid terrain within the 5-block
+  // block-reach distance, even though the arrow itself is a projectile meant to fly farther).
+  it('fires even with no block anywhere within reach — an aimed shot is not a block-targeting action', () => {
+    setSelectedItem(bow())
+    addItem(arrow())
+
+    const scene = { add: vi.fn() } as unknown as THREE.Scene
+    const { setBlock } = fireRightClick(scene, () => BlockType.AIR) // nothing solid anywhere
+
+    expect(countOfArrows()).toBe(0)
+    expect(scene.add).toHaveBeenCalledTimes(1)
+    expect(setBlock).not.toHaveBeenCalled()
   })
 
   it('is a no-op with 0 arrows held — arrow count unchanged, no projectile spawned', () => {
@@ -310,5 +333,194 @@ describe('resolveHotbarSelection — empty-slot selection must not leave a stale
   it('resolves an empty slot (null) to the inert block default, never leaving equipment selected', () => {
     const resolved = resolveHotbarSelection(null)
     expect(resolved).toEqual({ kind: 'block', blockType: BlockType.STONE })
+  })
+})
+
+// Direct player feedback: "make doors so nobody gets in your house too easily."
+describe('setupInteraction — door toggle (right-click)', () => {
+  function makeDoorWorld(initial: Map<string, BlockType>) {
+    const key = (x: number, y: number, z: number) => `${x},${y},${z}`
+    const setBlock = vi.fn((x: number, y: number, z: number, type: BlockType) => {
+      initial.set(key(x, y, z), type)
+    })
+    return {
+      getBlock: (x: number, y: number, z: number): BlockType => initial.get(key(x, y, z)) ?? BlockType.AIR,
+      setBlock,
+    } as unknown as World & { setBlock: typeof setBlock }
+  }
+
+  function rightClickAt(world: World, blocks: Map<string, BlockType>) {
+    const domElement = makeDomElement()
+    vi.stubGlobal('document', { pointerLockElement: domElement })
+    const player = {
+      getView: () => ({ position: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }),
+    } as unknown as PlayerController
+    const scene = {} as unknown as THREE.Scene
+    setupInteraction(domElement as unknown as HTMLElement, player, world, scene)
+    domElement.dispatch('mousedown', { button: 2 })
+    return blocks
+  }
+
+  it('opens a closed door on right-click', () => {
+    const blocks = new Map([['0,0,3', BlockType.DOOR]])
+    const world = makeDoorWorld(blocks)
+    rightClickAt(world, blocks)
+    expect(world.getBlock(0, 0, 3)).toBe(BlockType.DOOR_OPEN)
+  })
+
+  it('closes an already-open door on right-click again', () => {
+    const blocks = new Map([['0,0,3', BlockType.DOOR_OPEN]])
+    const world = makeDoorWorld(blocks)
+    rightClickAt(world, blocks)
+    expect(world.getBlock(0, 0, 3)).toBe(BlockType.DOOR)
+  })
+
+  it('toggling a door does not place the held block or consume it — the door interaction wins', () => {
+    const blocks = new Map([['0,0,3', BlockType.DOOR]])
+    const world = makeDoorWorld(blocks)
+    addItem({ kind: 'block', blockType: BlockType.STONE })
+    setSelectedItem({ kind: 'block', blockType: BlockType.STONE })
+
+    rightClickAt(world, blocks)
+
+    expect(world.getBlock(0, 0, 3)).toBe(BlockType.DOOR_OPEN) // toggled
+    expect(getSlots()[0]).toEqual({ item: { kind: 'block', blockType: BlockType.STONE }, count: 1 }) // untouched
+  })
+
+  it('does nothing door-related when no door is anywhere in reach — falls through to normal placement', () => {
+    const blocks = new Map<string, BlockType>() // empty world, no door
+    const world = makeDoorWorld(blocks)
+    const setBlockSpy = world.setBlock
+
+    rightClickAt(world, blocks)
+
+    // No door found: right-click with a STONE-default selectedItem would place onto whatever the
+    // raycast hits — an all-AIR world means raycastBlock finds nothing, so it stays a total no-op.
+    expect(setBlockSpy).not.toHaveBeenCalled()
+  })
+})
+
+// Direct player feedback: "make a special type of material that is super strong and takes a long
+// time to break."
+describe('setupInteraction + tickBreakProgress — OBSIDIAN slow break', () => {
+  // breakProgress/leftMouseDown are module-level state, shared across every `it` in this file — a
+  // charge left running (no mouseup, no completion) at the end of one test would otherwise leak
+  // into the next. Force a mouseup on a throwaway wiring before each test to drain it.
+  beforeEach(() => {
+    const throwaway = makeDomElement()
+    vi.stubGlobal('document', { pointerLockElement: throwaway })
+    const player = {
+      getView: () => ({ position: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }),
+    } as unknown as PlayerController
+    const world = { getBlock: () => BlockType.AIR, setBlock: vi.fn() } as unknown as World
+    const scene = {} as unknown as THREE.Scene
+    setupInteraction(throwaway as unknown as HTMLElement, player, world, scene)
+    throwaway.dispatch('mouseup', { button: 0 })
+  })
+
+  function makeUniformWorld(type: BlockType) {
+    const setBlock = vi.fn()
+    return { getBlock: () => type, setBlock } as unknown as World & { setBlock: typeof setBlock }
+  }
+
+  function startCharging(world: World) {
+    const domElement = makeDomElement()
+    const cells = Array.from({ length: SLOT_COUNT }, () => makeFakeCell())
+    vi.stubGlobal('document', {
+      pointerLockElement: domElement,
+      querySelectorAll: () => cells,
+      createElement: () => ({ style: {}, appendChild: vi.fn() }),
+    })
+    const player = {
+      getView: () => ({ position: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }),
+    } as unknown as PlayerController
+    const scene = {} as unknown as THREE.Scene
+    setupInteraction(domElement as unknown as HTMLElement, player, world, scene)
+    domElement.dispatch('mousedown', { button: 0 })
+    return { domElement, player }
+  }
+
+  it('does not break OBSIDIAN instantly on mousedown — starts a charge instead', () => {
+    const world = makeUniformWorld(BlockType.OBSIDIAN)
+    startCharging(world)
+
+    expect(world.setBlock).not.toHaveBeenCalled()
+    expect(getBreakProgress()).toBe(0)
+  })
+
+  it('breaks any other block type instantly, same as before — OBSIDIAN is the only exception', () => {
+    const world = makeUniformWorld(BlockType.STONE)
+    startCharging(world)
+
+    expect(world.setBlock).toHaveBeenCalledWith(0, 0, 0, BlockType.AIR)
+    expect(getBreakProgress()).toBeNull()
+  })
+
+  it('does not break OBSIDIAN before OBSIDIAN_BREAK_SECONDS of held+aimed time has accumulated', () => {
+    const world = makeUniformWorld(BlockType.OBSIDIAN)
+    const { player } = startCharging(world)
+
+    tickBreakProgress(player, world, 3.9)
+
+    expect(world.setBlock).not.toHaveBeenCalled()
+    expect(getBreakProgress()).toBeCloseTo(3.9 / 4)
+  })
+
+  it('breaks OBSIDIAN the moment accumulated time crosses OBSIDIAN_BREAK_SECONDS', () => {
+    const world = makeUniformWorld(BlockType.OBSIDIAN)
+    const { player } = startCharging(world)
+
+    tickBreakProgress(player, world, 3.9)
+    tickBreakProgress(player, world, 0.2) // crosses the 4s threshold
+
+    expect(world.setBlock).toHaveBeenCalledWith(0, 0, 0, BlockType.AIR)
+    expect(getBreakProgress()).toBeNull()
+  })
+
+  it('loses all progress when the mouse button is released mid-charge', () => {
+    const world = makeUniformWorld(BlockType.OBSIDIAN)
+    const { domElement, player } = startCharging(world)
+
+    tickBreakProgress(player, world, 3.9)
+    domElement.dispatch('mouseup', { button: 0 })
+    expect(getBreakProgress()).toBeNull()
+
+    // Ticking further after release must not resume or complete the (now-abandoned) charge.
+    tickBreakProgress(player, world, 1)
+    expect(world.setBlock).not.toHaveBeenCalled()
+  })
+
+  it('loses all progress when the crosshair moves off the block mid-charge', () => {
+    // Two separate OBSIDIAN blocks along different axes, AIR everywhere else, so switching facing
+    // direction actually changes which block the raycast hits (a uniform world can't test this —
+    // at t=0 every direction samples the same origin cell regardless of where it points).
+    const setBlock = vi.fn()
+    const world = {
+      getBlock: (x: number, y: number, z: number) =>
+        (x === 0 && y === 0 && z === 3) || (x === 3 && y === 0 && z === 0) ? BlockType.OBSIDIAN : BlockType.AIR,
+      setBlock,
+    } as unknown as World
+    const domElement = makeDomElement()
+    const cells = Array.from({ length: SLOT_COUNT }, () => makeFakeCell())
+    vi.stubGlobal('document', {
+      pointerLockElement: domElement,
+      querySelectorAll: () => cells,
+      createElement: () => ({ style: {}, appendChild: vi.fn() }),
+    })
+    let facing = { x: 0, y: 0, z: 1 } // aimed at the OBSIDIAN block at (0,0,3)
+    const player = { getView: () => ({ position: { x: 0, y: 0, z: 0 }, direction: facing }) } as unknown as PlayerController
+    const scene = {} as unknown as THREE.Scene
+    setupInteraction(domElement as unknown as HTMLElement, player, world, scene)
+    domElement.dispatch('mousedown', { button: 0 })
+
+    tickBreakProgress(player, world, 3.9)
+    expect(getBreakProgress()).toBeCloseTo(3.9 / 4)
+
+    facing = { x: 1, y: 0, z: 0 } // looked away — now aimed at the OTHER OBSIDIAN block at (3,0,0)
+    tickBreakProgress(player, world, 0.05)
+    expect(getBreakProgress()).toBeNull() // progress on the FIRST block lost, must restart
+
+    tickBreakProgress(player, world, 10) // even with plenty more time, nothing was ever restarted
+    expect(setBlock).not.toHaveBeenCalled()
   })
 })

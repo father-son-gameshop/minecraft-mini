@@ -9,6 +9,7 @@ export {
   checkPlayerDeath,
   checkNpcDeaths,
   applyHostileContactDamage,
+  applyHostileNpcContactDamage,
   tryMeleeHit,
   regenPlayerHealth,
   REGEN_INTERVAL,

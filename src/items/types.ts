@@ -7,9 +7,11 @@ export const BLOCK_MAX_STACK = 256
 
 export const EquipmentType = {
   SHOVEL: 'shovel',
+  PICKAXE: 'pickaxe',
   BOW: 'bow',
   ARROW: 'arrow',
   SPEAR: 'spear',
+  SWORD: 'sword',
   STONE_CHEST: 'stone-chest',
 } as const
 export type EquipmentType = (typeof EquipmentType)[keyof typeof EquipmentType]
@@ -31,7 +33,14 @@ export const EQUIPMENT_DEFS: Record<EquipmentType, EquipmentDef> = {
     kind: 'tool',
     name: 'Shovel',
     colorCss: '#a9a9a9',
-    maxStack: 1,
+    maxStack: BLOCK_MAX_STACK, // stacks like blocks/arrows now — per direct player feedback
+  },
+  [EquipmentType.PICKAXE]: {
+    id: EquipmentType.PICKAXE,
+    kind: 'tool',
+    name: 'Pickaxe',
+    colorCss: '#7a7a8c',
+    maxStack: BLOCK_MAX_STACK,
   },
   [EquipmentType.BOW]: {
     id: EquipmentType.BOW,
@@ -52,7 +61,14 @@ export const EQUIPMENT_DEFS: Record<EquipmentType, EquipmentDef> = {
     kind: 'weapon',
     name: 'Spear',
     colorCss: '#8b6f47',
-    maxStack: 1,
+    maxStack: BLOCK_MAX_STACK, // stacks like blocks/arrows now — per direct player feedback
+  },
+  [EquipmentType.SWORD]: {
+    id: EquipmentType.SWORD,
+    kind: 'weapon',
+    name: 'Sword',
+    colorCss: '#c0c0c0',
+    maxStack: BLOCK_MAX_STACK,
   },
   [EquipmentType.STONE_CHEST]: {
     id: EquipmentType.STONE_CHEST,

@@ -60,7 +60,7 @@ describe('equipmentDef', () => {
       kind: 'tool',
       name: 'Shovel',
       colorCss: '#a9a9a9',
-      maxStack: 1,
+      maxStack: BLOCK_MAX_STACK,
     })
   })
 })

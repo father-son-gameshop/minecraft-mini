@@ -9,7 +9,7 @@ export interface InventorySlot {
 
 export type Slot = InventorySlot | null
 
-const SLOT_COUNT = 9
+export const SLOT_COUNT = 20 // 9 hotbar slots (number-key selectable) + 11 storage-only slots
 
 // A plain module-level array + index, not a class — same rationale INTERACT-1 used for
 // `selectedBlockType`: single local player, no multiplayer state sync, no persistence needed.

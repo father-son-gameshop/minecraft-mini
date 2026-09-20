@@ -8,6 +8,7 @@ import {
   getSlots,
   removeFromActiveSlot,
   setActiveSlot,
+  SLOT_COUNT,
 } from './inventory'
 
 function block(type: BlockType) {
@@ -39,20 +40,11 @@ describe('addItem', () => {
     expect(getSlots()[1]).toBeNull()
   })
 
-  it('discards the item once every slot is full (9 slots x BLOCK_MAX_STACK stack limit)', () => {
-    // Fill all 9 slots to the stack limit with distinct types is unnecessary — 9 slots of
-    // one maxed-out type each is enough to prove "no room anywhere" via 9 different types.
-    const types = [
-      BlockType.DIRT,
-      BlockType.GRASS,
-      BlockType.STONE,
-      BlockType.WOOD,
-      BlockType.LEAVES,
-      BlockType.DIRT,
-      BlockType.GRASS,
-      BlockType.STONE,
-      BlockType.WOOD,
-    ]
+  it('discards the item once every slot is full (SLOT_COUNT slots x BLOCK_MAX_STACK stack limit)', () => {
+    // Filling every slot with a distinct type isn't necessary — cycling a handful of maxed-out
+    // types is enough to prove "no room anywhere" across all SLOT_COUNT slots.
+    const baseTypes = [BlockType.DIRT, BlockType.GRASS, BlockType.STONE, BlockType.WOOD, BlockType.LEAVES]
+    const types = Array.from({ length: SLOT_COUNT }, (_, i) => baseTypes[i % baseTypes.length])
     types.forEach((t, i) => {
       getSlots() // no-op read to keep intent obvious
       for (let c = 0; c < BLOCK_MAX_STACK; c++) addItem(block(t))

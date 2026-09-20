@@ -4,9 +4,11 @@ import { getSlots, getActiveIndex, type Slot } from '../inventory'
 import type { Item } from '../items'
 import { PlayerController, type PlayerState } from '../player'
 
-// persist1-inv_plan.md §1: versioned in the key name itself so a future incompatible schema
-// change ships under a new key (-v2) rather than reconciling mixed old/new data under one key.
-export const SAVE_KEY = 'minecraft-mini-save-v1'
+// Server-side save (save-server-plugin.ts's dev-server middleware) — direct player feedback:
+// "need a server side save function, so that I can quit browser and resume." Replaced the
+// original localStorage-based persistence (browser-profile-local, gone if you clear site data or
+// switch browsers) with a JSON file on disk via this one route.
+export const SAVE_ROUTE = '/api/save'
 export const SAVE_VERSION = 1
 
 export interface SaveData {
@@ -94,8 +96,8 @@ export function serialize(data: SaveData): string {
 
 export interface Persistence {
   save(): void
-  load(): SaveData | null
-  reset(): void
+  load(): Promise<SaveData | null>
+  reset(): Promise<void>
 }
 
 const DEFAULT_SEED = 1337
@@ -115,35 +117,38 @@ export function initPersistence(world: World, player: PlayerController): Persist
       inventory: { slots: [...getSlots()], activeIndex: getActiveIndex() },
       player: player.getState(),
     }
+    // sendBeacon, not fetch: must reliably reach the server even from 'beforeunload', where an
+    // in-flight fetch can get killed mid-request the instant the page actually unloads — sendBeacon
+    // exists specifically to survive that. Same "silently no-op on failure" precedent the old
+    // localStorage try/catch set — a dropped save isn't worth surfacing UI for in this MVP.
     try {
-      localStorage.setItem(SAVE_KEY, serialize(data))
+      navigator.sendBeacon(SAVE_ROUTE, new Blob([serialize(data)], { type: 'application/json' }))
     } catch {
-      // ponytail: localStorage can throw (quota exceeded, private-browsing mode). Save silently
-      // no-ops on failure — a dropped save isn't worth surfacing UI for in this MVP. Upgrade path:
-      // a one-line toast if this ever gets reported as confusing in practice.
+      // sendBeacon can throw (e.g. payload the browser refuses to queue) — ignore, same as above.
     }
   }
 
-  function load(): SaveData | null {
-    let raw: string | null
+  async function load(): Promise<SaveData | null> {
+    let res: Response
     try {
-      raw = localStorage.getItem(SAVE_KEY)
+      res = await fetch(SAVE_ROUTE)
     } catch {
-      return null // localStorage inaccessible (rare: privacy mode) — fall back to fresh start
+      return null // dev server unreachable — fall back to fresh start
     }
-    if (raw === null) return null // no save — fresh start
-    const data = deserialize(raw)
+    if (!res.ok) return null // 404 = no save on disk yet
+    const data = deserialize(await res.text())
     if (data !== null) currentSeed = data.seed
     return data
   }
 
-  function reset(): void {
-    // Bug found during manual playtest: window.location.reload() below fires 'beforeunload',
-    // which was still wired to save() — re-persisting the exact state this function just removed,
-    // a split second later, so "Reset World" silently did nothing. Detach the listener first.
+  async function reset(): Promise<void> {
+    // Bug found during manual playtest (localStorage era, same principle here): reload() below
+    // fires 'beforeunload', which was still wired to save() — re-persisting the exact state this
+    // function just removed, a split second later, so "Reset World" silently did nothing. Detach
+    // the listener first.
     window.removeEventListener('beforeunload', save)
     try {
-      localStorage.removeItem(SAVE_KEY)
+      await fetch(SAVE_ROUTE, { method: 'DELETE' })
     } catch {
       // ponytail: same rare-failure case as save() — nothing to clean up if this throws, ignore.
     }

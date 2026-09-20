@@ -2,7 +2,7 @@ import type { Item } from '../items'
 import { equipmentDef } from '../items'
 import type { BlockType } from '../world'
 import { BlockType as BT } from '../world'
-import { getActiveIndex, getActiveItem, getSlots, setActiveSlot } from './inventory'
+import { getActiveIndex, getActiveItem, getSlots, setActiveSlot, SLOT_COUNT } from './inventory'
 
 // Mirrors src/world/chunk.ts's BLOCK_COLORS as flat CSS hex strings — duplicated rather than
 // imported, since chunk.ts exports THREE.Color objects (a 3D-rendering type) and this is a
@@ -17,6 +17,9 @@ const BLOCK_COLORS_CSS: Partial<Record<BlockType, string>> = {
   [BT.COBBLESTONE]: '#6e6e6e',
   [BT.GLASS]: '#b0e0e6',
   [BT.TORCH]: '#ffcc33',
+  [BT.STAIRS]: '#9c7a4a',
+  [BT.DOOR]: '#5a3a22',
+  [BT.OBSIDIAN]: '#1c1626',
 }
 
 function itemColorCss(item: Item): string {
@@ -38,6 +41,9 @@ const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
   [BT.COBBLESTONE]: 'Cobl',
   [BT.GLASS]: 'Glass',
   [BT.TORCH]: 'Torch',
+  [BT.STAIRS]: 'Stairs',
+  [BT.DOOR]: 'Door',
+  [BT.OBSIDIAN]: 'Obsdn',
 }
 
 /** Short label for a hotbar cell — per direct player feedback that weapons/tools/other items were
@@ -52,9 +58,9 @@ export function createHotbar(container: HTMLElement): void {
   bar.id = 'hotbar'
   bar.style.cssText = `
     position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
-    display: flex; gap: 4px; z-index: 10;
+    display: flex; flex-wrap: wrap; gap: 4px; z-index: 10; max-width: 536px;
   `
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < SLOT_COUNT; i++) {
     const cell = document.createElement('div')
     cell.className = 'hotbar-slot'
     cell.style.cssText = `
@@ -99,15 +105,24 @@ export function renderHotbar(): void {
   })
 }
 
-/** Number keys 1-9 select the active slot; `onSelect` receives the newly active slot's item
- *  (or null if empty) so the caller can push it into `selectedItem` — see interact.ts. */
+function selectSlot(index: number, onSelect: (item: Item | null) => void): void {
+  setActiveSlot(index)
+  renderHotbar()
+  onSelect(getActiveItem())
+}
+
+/** Number keys 1-9 select one of the first 9 slots; clicking ANY cell (including the
+ *  storage-only slots past 9, which have no key binding — direct player feedback: "I don't know
+ *  how to go to a second row") selects that slot too. Either path's `onSelect` receives the newly
+ *  active slot's item (or null if empty) so the caller can push it into `selectedItem` — see
+ *  interact.ts. */
 export function setupHotbarInput(onSelect: (item: Item | null) => void): void {
   window.addEventListener('keydown', (e) => {
     const n = Number(e.key)
-    if (n >= 1 && n <= 9) {
-      setActiveSlot(n - 1)
-      renderHotbar()
-      onSelect(getActiveItem())
-    }
+    if (n >= 1 && n <= 9) selectSlot(n - 1, onSelect)
+  })
+  document.querySelectorAll<HTMLDivElement>('#hotbar .hotbar-slot').forEach((cell, i) => {
+    cell.style.cursor = 'pointer'
+    cell.addEventListener('click', () => selectSlot(i, onSelect))
   })
 }

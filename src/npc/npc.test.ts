@@ -8,6 +8,7 @@ import {
   pickTarget,
   spawnNpcs,
   updateNpcs,
+  markNpcHurt,
 } from './npc'
 import type { GetBlock } from '../player/collision'
 import { WORLD_SIZE_X, WORLD_SIZE_Z } from '../world/types'
@@ -16,15 +17,21 @@ const SOLID = 1
 const AIR = 0
 // Flat floor at y=0 so spawned NPCs land immediately instead of falling forever.
 const flatFloor: GetBlock = (_x, y, _z) => (y === 0 ? SOLID : AIR)
+// WANDER_MARGIN isn't exported from npc.ts — mirrored here, same precedent combat.test.ts's own
+// CONTACT_DAMAGE constant already uses. Upper bound tracks WORLD_SIZE_X/Z so this test isn't tied
+// to a fixed world size.
+const WANDER_MARGIN = 4
+const UPPER_X = WORLD_SIZE_X - WANDER_MARGIN
+const UPPER_Z = WORLD_SIZE_Z - WANDER_MARGIN
 
 describe('pickTarget', () => {
-  it('always draws targets within the wander-margin-clamped [4, 60) x [4, 60) range', () => {
+  it('always draws targets within the wander-margin-clamped range', () => {
     for (let i = 0; i < 10_000; i++) {
       const t = pickTarget()
-      expect(t.x).toBeGreaterThanOrEqual(4)
-      expect(t.x).toBeLessThan(60)
-      expect(t.z).toBeGreaterThanOrEqual(4)
-      expect(t.z).toBeLessThan(60)
+      expect(t.x).toBeGreaterThanOrEqual(WANDER_MARGIN)
+      expect(t.x).toBeLessThan(UPPER_X)
+      expect(t.z).toBeGreaterThanOrEqual(WANDER_MARGIN)
+      expect(t.z).toBeLessThan(UPPER_Z)
     }
   })
 
@@ -44,13 +51,13 @@ describe('pickTarget', () => {
       expect(t.z).toBe(4)
     })
 
-    it('stays strictly below 60 when Math.random() returns its maximum representable value', () => {
+    it('stays strictly below the upper bound when Math.random() returns its maximum representable value', () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.9999999999999999) // largest double < 1
       const t = pickTarget()
-      expect(t.x).toBeGreaterThanOrEqual(4)
-      expect(t.x).toBeLessThan(60)
-      expect(t.z).toBeGreaterThanOrEqual(4)
-      expect(t.z).toBeLessThan(60)
+      expect(t.x).toBeGreaterThanOrEqual(WANDER_MARGIN)
+      expect(t.x).toBeLessThan(UPPER_X)
+      expect(t.z).toBeGreaterThanOrEqual(WANDER_MARGIN)
+      expect(t.z).toBeLessThan(UPPER_Z)
     })
   })
 })
@@ -114,6 +121,49 @@ describe('updateNpcs', () => {
     expect(hostile.velocity.z).toBe(0)
   })
 
+  // "They can also fight each other" + "not just follow me" — direct player feedback.
+  it('a hostile person with no player nearby hunts a non-hostile NPC within DETECTION_RANGE instead of wandering off', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const hostile = npcs.find((n) => n.kind === NpcKind.PERSON && n.hostile)!
+    const prey = npcs.find((n) => !n.hostile)!
+    prey.position = { x: hostile.position.x + 3, y: hostile.position.y, z: hostile.position.z } // well inside DETECTION_RANGE (10)
+    const before = Math.hypot(hostile.position.x - prey.position.x, hostile.position.z - prey.position.z)
+
+    const dt = 1 / 60
+    for (let i = 0; i < 30; i++) updateNpcs(dt, flatFloor) // no playerPos at all — nothing to fall back to but prey
+
+    const after = Math.hypot(hostile.position.x - prey.position.x, hostile.position.z - prey.position.z)
+    expect(after).toBeLessThan(before)
+  })
+
+  it('a hostile person prefers the player over a farther non-hostile NPC when both are in range', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const hostile = npcs.find((n) => n.kind === NpcKind.PERSON && n.hostile)!
+    const prey = npcs.find((n) => !n.hostile)!
+    const playerPos = { x: hostile.position.x + 2, y: hostile.position.y, z: hostile.position.z } // nearer than prey
+    prey.position = { x: hostile.position.x + 8, y: hostile.position.y, z: hostile.position.z }
+
+    updateNpcs(1 / 60, flatFloor, undefined, playerPos)
+
+    expect(hostile.target).toEqual({ x: playerPos.x, z: playerPos.z })
+  })
+
+  // "Make them respond" — direct player feedback: a hurt NPC runs from what hurt it instead of
+  // silently absorbing damage.
+  it('markNpcHurt makes an NPC flee directly away from the hurt source for FLEE_DURATION', () => {
+    const npcs = spawnNpcs(flatFloor)
+    const npc = npcs.find((n) => !n.hostile)!
+    npc.target = { x: npc.position.x, z: npc.position.z } // parked, not mid-wander
+    npc.retargetTimer = 999
+    const sourcePos = { x: npc.position.x - 5, z: npc.position.z } // hurt from the -x side
+
+    markNpcHurt(npc, sourcePos)
+    updateNpcs(1 / 60, flatFloor)
+
+    // Fleeing +x, away from the source on the -x side.
+    expect(npc.velocity.x).toBeGreaterThan(0)
+  })
+
   it('idles in place (zero xz velocity) on a retarget that rolls below IDLE_CHANCE', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0) // always below IDLE_CHANCE — every retarget idles
     const npcs = spawnNpcs(flatFloor) // retargetTimer is also seeded via Math.random() -> 0
@@ -148,8 +198,10 @@ describe('updateNpcs', () => {
     npc.target = { x: 20, z: 5.5 } // straight down +x, into the wall
     npc.retargetTimer = 999 // don't let a natural retarget interfere with this single-frame check
 
-    // Flat floor at y=0, plus a 1-block-tall wall at x=6 directly in the npc's path.
-    const wallGetBlock: GetBlock = (x, y, _z) => (y === 0 || (x === 6 && y === 1) ? SOLID : AIR)
+    // Flat floor at y=0, plus a 2-block-tall wall at x=6 directly in the npc's path — tall enough
+    // that collision.ts's own auto-step (a single-block rise) can't clear it on its own, so this
+    // still needs the jump-impulse fallback below, same as before auto-step existed.
+    const wallGetBlock: GetBlock = (x, y, _z) => (y === 0 || (x === 6 && (y === 1 || y === 2)) ? SOLID : AIR)
 
     updateNpcs(1 / 60, wallGetBlock)
 

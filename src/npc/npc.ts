@@ -41,24 +41,38 @@ const STUCK_SPEED_RATIO = 0.15
 export const STUCK_RETARGET_THRESHOLD = 2 // seconds of near-zero progress before forcing a fresh target
 const MINE_CHANCE = 0.5 // fraction of idle moments a person breaks a nearby block instead of just standing
 
+// "They can fight each other" + "make them respond" — direct player feedback. A hostile person now
+// hunts whichever is nearest, the player or a non-hostile NPC, instead of only ever caring about
+// the player (combat.ts's applyHostileNpcContactDamage deals the actual damage once in range). Any
+// NPC that takes damage — from the player or from another NPC — flees the hit's source for a bit
+// instead of just silently absorbing it.
+const FLEE_DURATION = 3 // seconds an NPC runs from whatever last hurt it
+const FLEE_LOOKAHEAD = 6 // blocks — how far ahead (in the away direction) the flee target is set
+
+// Spawn points as fractions of world size (not fixed block coordinates) so they stay spread across
+// the map instead of clustering in one corner whenever WORLD_SIZE_X/Z changes (world1's GRID_SIZE).
+function atFraction(fx: number, fz: number): { x: number; z: number } {
+  return { x: Math.floor(WORLD_SIZE_X * fx), z: Math.floor(WORLD_SIZE_Z * fz) }
+}
+
 const PERSON_SPAWN_COLUMNS: Array<{ x: number; z: number }> = [
-  { x: 16, z: 16 },
-  { x: 48, z: 16 },
-  { x: 16, z: 48 },
-  { x: 48, z: 48 },
-  { x: 32, z: 16 },
-  { x: 16, z: 32 },
-  { x: 48, z: 32 },
-  { x: 32, z: 48 },
+  atFraction(0.25, 0.25),
+  atFraction(0.75, 0.25),
+  atFraction(0.25, 0.75),
+  atFraction(0.75, 0.75),
+  atFraction(0.5, 0.25),
+  atFraction(0.25, 0.5),
+  atFraction(0.75, 0.5),
+  atFraction(0.5, 0.75),
 ]
 
 const ANIMAL_SPAWN_COLUMNS: Array<{ x: number; z: number }> = [
-  { x: 8, z: 8 },
-  { x: 56, z: 8 },
-  { x: 8, z: 56 },
-  { x: 56, z: 56 },
-  { x: 32, z: 8 },
-  { x: 8, z: 32 },
+  atFraction(0.125, 0.125),
+  atFraction(0.875, 0.125),
+  atFraction(0.125, 0.875),
+  atFraction(0.875, 0.875),
+  atFraction(0.5, 0.125),
+  atFraction(0.125, 0.5),
 ]
 
 export const NpcKind = { PERSON: 'person', ANIMAL: 'animal' } as const
@@ -76,6 +90,8 @@ export interface Npc {
   target: { x: number; z: number }
   retargetTimer: number
   stuckTimer: number // seconds of continuous near-zero progress toward `target` — see STUCK_RETARGET_THRESHOLD
+  fleeTimer: number // seconds remaining fleeing `fleeFrom` — set by markNpcHurt, counts down in updateNpcs
+  fleeFrom: { x: number; z: number } | null
 }
 
 /** Callback an NPC uses to break a block it's "mining" — always to AIR, same shape interact.ts's
@@ -186,6 +202,8 @@ export function spawnNpcs(getBlock: GetBlock): Npc[] {
       target: pickTarget(),
       retargetTimer: Math.random() * WANDER_RETARGET_INTERVAL,
       stuckTimer: 0,
+      fleeTimer: 0,
+      fleeFrom: null,
     }
   }
 
@@ -215,6 +233,16 @@ export function removeNpc(id: number): void {
   if (idx !== -1) npcs.splice(idx, 1)
 }
 
+/** Marks `npc` as having just been hurt by whatever is at `sourcePos` — "make them respond" per
+ *  direct player feedback. updateNpcs then has it run directly away from that point for
+ *  FLEE_DURATION seconds, overriding whatever it was doing (wandering, hunting, mining). Called
+ *  from combat.ts's damageNpc, the single choke point every damage source (spear, arrow, another
+ *  hostile NPC) already routes through. */
+export function markNpcHurt(npc: Npc, sourcePos: { x: number; z: number }): void {
+  npc.fleeTimer = FLEE_DURATION
+  npc.fleeFrom = { x: sourcePos.x, z: sourcePos.z }
+}
+
 /** Attempts to break one solid block horizontally adjacent to `npc`'s own feet level (never the
  *  block directly under it, so it can't dig out its own footing) — "they can get blocks", per
  *  direct player feedback. MINE_CHANCE-gated and only ever called once per idle decision (not
@@ -238,21 +266,59 @@ function tryMineNearby(npc: Npc, getBlock: GetBlock, setBlock: SetBlock): void {
   }
 }
 
+/** Nearest thing a hostile `npc` should hunt — the player or a non-hostile NPC, whichever is
+ *  closer, and only within DETECTION_RANGE. Hostiles no longer only ever care about the player —
+ *  "not just follow me", per direct player feedback. */
+function nearestHuntTarget(npc: Npc, playerPos: Vec3 | undefined): { x: number; z: number } | null {
+  let best: { x: number; z: number } | null = null
+  let bestDist = DETECTION_RANGE
+  if (playerPos !== undefined) {
+    const d = Math.hypot(npc.position.x - playerPos.x, npc.position.z - playerPos.z)
+    if (d <= bestDist) {
+      best = { x: playerPos.x, z: playerPos.z }
+      bestDist = d
+    }
+  }
+  for (const other of npcs) {
+    if (other.id === npc.id || other.hostile) continue
+    const d = Math.hypot(npc.position.x - other.position.x, npc.position.z - other.position.z)
+    if (d <= bestDist) {
+      best = { x: other.position.x, z: other.position.z }
+      bestDist = d
+    }
+  }
+  return best
+}
+
+/** Normal wander-with-pauses: on each retarget, IDLE_CHANCE of the time the NPC just stands where
+ *  it is for one interval instead of picking a new destination — reads as more purposeful/alive
+ *  than an NPC that never stops moving. A person (not an animal) that idles this way also gets one
+ *  MINE_CHANCE roll at breaking a nearby block (`tryMineNearby`). */
+function stepWander(npc: Npc, dt: number, getBlock: GetBlock, setBlock?: SetBlock): void {
+  npc.retargetTimer -= dt
+  if (npc.retargetTimer <= 0) {
+    const idle = Math.random() < IDLE_CHANCE
+    npc.target = idle ? { x: npc.position.x, z: npc.position.z } : pickTarget()
+    npc.retargetTimer = WANDER_RETARGET_INTERVAL
+    if (idle && npc.kind === NpcKind.PERSON && setBlock) tryMineNearby(npc, getBlock, setBlock)
+  }
+}
+
 /** Advances every live NPC by dt seconds: AI target selection + steering + gravity +
  *  resolveCollision (identical physics shape to PlayerController.update), then syncs
  *  npc.mesh.position. Call once per frame from main.ts's animate(), with the same dt already
  *  passed to player.update().
  *
  *  AI, in priority order:
- *  1. A hostile person within DETECTION_RANGE of `playerPos` (xz distance) chases it directly,
- *     re-evaluated every frame — no retarget-timer cooldown while in range, so it can't "lose"
- *     a moving player by clinging to a stale target point.
- *  2. Otherwise (any animal, any passive person, or a hostile person with the player out of
- *     range/unknown), normal wander-with-pauses: on each retarget, IDLE_CHANCE of the time it
- *     just stands where it is for one interval instead of picking a new destination — reads as
- *     more purposeful/alive than an NPC that never stops moving. A person (not an animal) that
- *     idles this way also gets one MINE_CHANCE roll at breaking a nearby block (`tryMineNearby`).
- *  3. Stuck detection, every frame it's trying to move: if actual post-collision speed collapses
+ *  1. Fleeing (fleeTimer > 0, set by markNpcHurt when this NPC just took damage): runs directly
+ *     away from fleeFrom, re-evaluated every frame, overriding hunting/wandering entirely.
+ *  2. A hostile person hunts the nearest thing within DETECTION_RANGE — the player or any
+ *     non-hostile NPC (`nearestHuntTarget`) — re-evaluated every frame while a target's in range,
+ *     so it can't "lose" a moving target by clinging to a stale point. combat.ts's
+ *     applyHostileContactDamage/applyHostileNpcContactDamage deal the actual damage once in reach.
+ *  3. Otherwise (any animal, any passive person, or a hostile person with nothing in range),
+ *     `stepWander`.
+ *  4. Stuck detection, every frame it's trying to move: if actual post-collision speed collapses
  *     to well under what it asked for (a wall or pit lip blocked it), it jumps — same impulse the
  *     player's own jump uses. If that hasn't resolved things within STUCK_RETARGET_THRESHOLD
  *     seconds (a jump alone can't clear it — a deeper hole, a boxed-in corner), it gives up on the
@@ -262,28 +328,38 @@ export function updateNpcs(rawDt: number, getBlock: GetBlock, setBlock?: SetBloc
   // unclamped — clamp locally, same as controller.ts:106, so a large frame delta can't tunnel
   // an NPC through terrain (resolveCollision has no swept collision check).
   for (const npc of npcs) {
-    const chasing =
-      npc.hostile &&
-      playerPos !== undefined &&
-      Math.hypot(npc.position.x - playerPos.x, npc.position.z - playerPos.z) <= DETECTION_RANGE
+    const fleeing = npc.fleeTimer > 0
+    let chasing = false
 
-    if (chasing) {
-      npc.target = { x: playerPos!.x, z: playerPos!.z }
-      npc.retargetTimer = 0 // re-evaluate chase-vs-lost-the-player fresh every frame
-    } else {
-      npc.retargetTimer -= dt
-      if (npc.retargetTimer <= 0) {
-        const idle = Math.random() < IDLE_CHANCE
-        npc.target = idle ? { x: npc.position.x, z: npc.position.z } : pickTarget()
-        npc.retargetTimer = WANDER_RETARGET_INTERVAL
-        if (idle && npc.kind === NpcKind.PERSON && setBlock) tryMineNearby(npc, getBlock, setBlock)
+    if (fleeing) {
+      npc.fleeTimer = Math.max(0, npc.fleeTimer - dt)
+      if (npc.fleeFrom) {
+        const awayX = npc.position.x - npc.fleeFrom.x
+        const awayZ = npc.position.z - npc.fleeFrom.z
+        const awayDist = Math.hypot(awayX, awayZ) || 1 // guard: source and npc exactly overlapping
+        npc.target = {
+          x: npc.position.x + (awayX / awayDist) * FLEE_LOOKAHEAD,
+          z: npc.position.z + (awayZ / awayDist) * FLEE_LOOKAHEAD,
+        }
       }
+      npc.retargetTimer = 0
+    } else if (npc.hostile) {
+      const hunted = nearestHuntTarget(npc, playerPos)
+      if (hunted) {
+        npc.target = hunted
+        npc.retargetTimer = 0 // re-evaluate hunt-vs-lost-the-target fresh every frame
+        chasing = true
+      } else {
+        stepWander(npc, dt, getBlock, setBlock)
+      }
+    } else {
+      stepWander(npc, dt, getBlock, setBlock)
     }
 
     const dx = npc.target.x - npc.position.x
     const dz = npc.target.z - npc.position.z
     const dist = Math.hypot(dx, dz)
-    const speed = chasing ? NPC_SPEED * CHASE_SPEED_MULTIPLIER : NPC_SPEED
+    const speed = chasing || fleeing ? NPC_SPEED * CHASE_SPEED_MULTIPLIER : NPC_SPEED
     const wantsToMove = dist > ARRIVAL_EPS
     if (wantsToMove) {
       npc.velocity.x = (dx / dist) * speed

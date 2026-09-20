@@ -2,7 +2,7 @@ import type * as THREE from 'three'
 import type { PlayerController, PlayerView } from '../player'
 import { getSlots } from '../inventory'
 import { EquipmentType, type Item } from '../items'
-import { getNpcs, removeNpc, type Npc } from '../npc'
+import { getNpcs, removeNpc, markNpcHurt, type Npc } from '../npc'
 
 // Health/damage/armor model (combat1-inv_plan.md, Challenge-amended). Pure rules + player/NPC
 // death handling. Does NOT deal damage anywhere — COMBAT-2/3 call applyDamage/damagePlayer/
@@ -58,9 +58,13 @@ export function checkPlayerDeath(player: PlayerController, spawn: SpawnPoint): b
   return true
 }
 
-/** NPC-side counterpart to damagePlayer — NPCs carry no armor in this scope. */
-export function damageNpc(npc: Npc, amount: number): number {
+/** NPC-side counterpart to damagePlayer — NPCs carry no armor in this scope. `sourcePos` (the
+ *  attacker's position — a spear swing, an arrow, or another hostile NPC) is optional so existing
+ *  call sites keep working untouched; when given and the hit didn't kill, it marks the NPC as
+ *  fleeing that point via markNpcHurt — "make them respond", per direct player feedback. */
+export function damageNpc(npc: Npc, amount: number, sourcePos?: { x: number; z: number }): number {
   npc.health = applyDamage(npc.health, amount)
+  if (npc.health > 0 && sourcePos) markNpcHurt(npc, sourcePos)
   return npc.health
 }
 
@@ -129,19 +133,61 @@ export function applyHostileContactDamage(player: PlayerController, dt: number):
   }
 }
 
+// "They can also fight each other" — direct player feedback. Same shape as
+// applyHostileContactDamage above, just NPC-vs-NPC: every hostile person within CONTACT_RANGE of a
+// non-hostile NPC (person or animal) deals CONTACT_DAMAGE on the same per-pair 1s cadence. npc.ts's
+// updateNpcs (nearestHuntTarget) is what actually walks hostiles into range of prey.
+const npcContactCooldowns = new Map<string, number>() // `${attackerId}:${targetId}` -> seconds remaining
+
+/** Checked once per frame from main.ts's animate(), same ordering requirement as
+ *  applyHostileContactDamage (must run before checkNpcDeaths). */
+export function applyHostileNpcContactDamage(dt: number): void {
+  const npcs = getNpcs()
+  for (const attacker of npcs) {
+    if (!attacker.hostile) continue
+    for (const target of npcs) {
+      if (target.hostile || target.id === attacker.id) continue
+      const key = `${attacker.id}:${target.id}`
+      const remaining = (npcContactCooldowns.get(key) ?? 0) - dt
+      if (remaining > 0) {
+        npcContactCooldowns.set(key, remaining)
+        continue
+      }
+      const dist = Math.hypot(
+        attacker.position.x - target.position.x,
+        attacker.position.y - target.position.y,
+        attacker.position.z - target.position.z,
+      )
+      if (dist <= CONTACT_RANGE) {
+        damageNpc(target, CONTACT_DAMAGE, attacker.position)
+        npcContactCooldowns.set(key, CONTACT_TICK_INTERVAL)
+      } else {
+        npcContactCooldowns.set(key, 0) // out of range — next entry into range ticks immediately
+      }
+    }
+  }
+}
+
 const MELEE_RANGE = 3 // blocks, eye-position to NPC-center 3D distance
 const MELEE_ANGLE_COS = Math.cos((30 * Math.PI) / 180) // 30° half-angle reach cone
 const SPEAR_DAMAGE = 25 // one-shots a full-health NPC (NPC_MAX_HEALTH = 20)
+// Sword: a cheaper, weaker melee alternative to the spear — 2 hits kill instead of 1. Per direct
+// player feedback, "make it so you can create more things."
+const SWORD_DAMAGE = 12
+const MELEE_DAMAGE: Partial<Record<EquipmentType, number>> = {
+  [EquipmentType.SPEAR]: SPEAR_DAMAGE,
+  [EquipmentType.SWORD]: SWORD_DAMAGE,
+}
 
-/** Spear-only melee hit test: is a weapon-kind SPEAR selected, and is there an NPC within
+/** Melee hit test: is a melee weapon (spear or sword) selected, and is there an NPC within
  *  MELEE_RANGE along roughly where the player is looking? No block-DDA raycast reuse needed — a
  *  flat distance+angle check against every live NPC is cheap at NPC_COUNT = 4. Picks the nearest
  *  qualifying NPC if more than one is in the cone. Returns true (and applies damage) iff a hit
  *  landed, so the caller (interact.ts) can skip block-breaking on a hit. */
 export function tryMeleeHit(view: PlayerView, selectedItem: Item): boolean {
-  if (selectedItem.kind !== 'equipment' || selectedItem.equipmentType !== EquipmentType.SPEAR) {
-    return false
-  }
+  if (selectedItem.kind !== 'equipment') return false
+  const damage = MELEE_DAMAGE[selectedItem.equipmentType]
+  if (damage === undefined) return false
   let target: Npc | null = null
   let targetDist = Infinity
   for (const npc of getNpcs()) {
@@ -158,6 +204,6 @@ export function tryMeleeHit(view: PlayerView, selectedItem: Item): boolean {
     }
   }
   if (target === null) return false
-  damageNpc(target, SPEAR_DAMAGE)
+  damageNpc(target, damage, view.position)
   return true
 }

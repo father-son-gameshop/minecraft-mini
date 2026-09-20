@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 
-export const CYCLE_LENGTH_SECONDS = 120
+export const CYCLE_LENGTH_SECONDS = 600
 
 const ORBIT_RADIUS = 100
 const NIGHT_SKY = new THREE.Color(0x0a0a2a)
