@@ -81,11 +81,26 @@ if (saved !== null) {
   while (spawnY > 0 && world.getBlock(spawnX, spawnY, spawnZ) === BlockType.AIR) spawnY--
   player.setState({ x: spawnX, y: spawnY + 2, z: spawnZ, yaw: 0, pitch: 0 })
 
-  // Fresh-start default loadout, per direct player feedback (was empty).
+  // Fresh-start default loadout, per direct player feedback: a weapon plus 1000 of every
+  // placeable resource block (BLOCK_MAX_STACK is 1000, so each fills exactly one slot).
   addItem({ kind: 'equipment', equipmentType: EquipmentType.SPEAR })
-  for (let i = 0; i < 10; i++) addItem({ kind: 'block', blockType: BlockType.TORCH })
-  for (let i = 0; i < 100; i++) addItem({ kind: 'block', blockType: BlockType.GRASS })
-  for (let i = 0; i < 50; i++) addItem({ kind: 'block', blockType: BlockType.DIRT })
+  const STARTING_RESOURCES = [
+    BlockType.DIRT,
+    BlockType.GRASS,
+    BlockType.STONE,
+    BlockType.WOOD,
+    BlockType.LEAVES,
+    BlockType.SAND,
+    BlockType.COBBLESTONE,
+    BlockType.GLASS,
+    BlockType.TORCH,
+    BlockType.STAIRS,
+    BlockType.DOOR,
+    BlockType.OBSIDIAN,
+  ]
+  for (const blockType of STARTING_RESOURCES) {
+    for (let i = 0; i < 1000; i++) addItem({ kind: 'block', blockType })
+  }
 }
 
 // Respawn point for player death (combat1-inv_plan.md §3): always "world-center column, right
@@ -133,9 +148,56 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight)
 })
 
+// Pause/resume — manual (P key) and auto-idle, per direct player feedback ("when I'm not moving,
+// pause"; "somebody killed me when I wasn't playing, you lose everything"; "add a pause/resume
+// function"). Paused means the whole simulation (physics, NPCs, combat, day/night) freezes; only
+// rendering continues.
+let paused = false
+const pauseHud = document.createElement('div')
+pauseHud.id = 'pause-hud'
+pauseHud.textContent = 'PAUSED'
+pauseHud.style.cssText = `
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10;
+  font: bold 32px monospace; color: #fff; background: rgba(0,0,0,0.5);
+  padding: 12px 24px; border-radius: 4px; display: none;
+`
+document.body.appendChild(pauseHud)
+
+function setPaused(value: boolean): void {
+  paused = value
+  pauseHud.style.display = value ? 'block' : 'none'
+}
+
+// Idle auto-pause: "moving" = giving movement input (WASD/jump) or looking around (mouse, only
+// while pointer-locked, so idle mouse-over-page doesn't count) — not raw position change, so it
+// still counts as active if blocked by a wall.
+const IDLE_PAUSE_MS = 2000
+let lastActivityAt = performance.now()
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyP') {
+    setPaused(!paused)
+    lastActivityAt = performance.now() // resuming via P shouldn't instantly idle-pause again
+    return
+  }
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].includes(e.code)) {
+    lastActivityAt = performance.now()
+    setPaused(false)
+  }
+})
+document.addEventListener('mousemove', () => {
+  if (document.pointerLockElement === null) return
+  lastActivityAt = performance.now()
+  setPaused(false)
+})
+
 const clock = new THREE.Clock()
 function animate() {
   requestAnimationFrame(animate)
+  if (!paused && performance.now() - lastActivityAt > IDLE_PAUSE_MS) setPaused(true)
+  if (paused) {
+    renderer.render(scene, camera)
+    return
+  }
   const dt = clock.getDelta()
   player.update(dt)
   tickBreakProgress(player, world, dt) // must run after player.update() — needs this frame's view

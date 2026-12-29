@@ -2,8 +2,9 @@ import { BlockType } from '../world'
 
 export type EquipmentKind = 'tool' | 'weapon' | 'armor' | 'ammo'
 
-// Bigger storage per direct player feedback — was 64 (both blocks and stackable ammo), now 256.
-export const BLOCK_MAX_STACK = 256
+// Bigger storage per direct player feedback — was 64, then 256, now 1000 so a starting stack of
+// 1000 of a resource fits in a single slot.
+export const BLOCK_MAX_STACK = 1000
 
 export const EquipmentType = {
   SHOVEL: 'shovel',
