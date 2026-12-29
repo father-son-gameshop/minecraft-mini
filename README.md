@@ -1,5 +1,7 @@
 # Minecraft-mini
 
+**▶ [Play now](https://father-son-gameshop.github.io/minecraft-mini/)** Online, your world is saved in your own browser.
+
 *A game from [Father & Son Game Shop](https://github.com/father-son-gameshop).*
 
 A small single-player voxel game in the browser, built with TypeScript, [three.js](https://threejs.org/) and Vite.
