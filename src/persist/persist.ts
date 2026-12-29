@@ -10,6 +10,8 @@ import { PlayerController, type PlayerState } from '../player'
 // switch browsers) with a JSON file on disk via this one route.
 export const SAVE_ROUTE = '/api/save'
 export const SAVE_VERSION = 1
+// A built (static, e.g. GitHub Pages) game has no save server, so it keeps the save in this browser.
+const STORAGE_KEY = 'minecraft-mini-save'
 
 export interface SaveData {
   version: number
@@ -122,21 +124,25 @@ export function initPersistence(world: World, player: PlayerController): Persist
     // exists specifically to survive that. Same "silently no-op on failure" precedent the old
     // localStorage try/catch set — a dropped save isn't worth surfacing UI for in this MVP.
     try {
-      navigator.sendBeacon(SAVE_ROUTE, new Blob([serialize(data)], { type: 'application/json' }))
+      if (import.meta.env.DEV) navigator.sendBeacon(SAVE_ROUTE, new Blob([serialize(data)], { type: 'application/json' }))
+      else localStorage.setItem(STORAGE_KEY, serialize(data))
     } catch {
       // sendBeacon can throw (e.g. payload the browser refuses to queue) — ignore, same as above.
     }
   }
 
   async function load(): Promise<SaveData | null> {
-    let res: Response
+    let json: string
     try {
-      res = await fetch(SAVE_ROUTE)
+      if (import.meta.env.DEV) {
+        const res = await fetch(SAVE_ROUTE)
+        if (!res.ok) return null // 404 = no save on disk yet
+        json = await res.text()
+      } else json = localStorage.getItem(STORAGE_KEY) ?? ''
     } catch {
-      return null // dev server unreachable — fall back to fresh start
+      return null // dev server or storage unreachable — fall back to fresh start
     }
-    if (!res.ok) return null // 404 = no save on disk yet
-    const data = deserialize(await res.text())
+    const data = deserialize(json)
     if (data !== null) currentSeed = data.seed
     return data
   }
@@ -148,7 +154,8 @@ export function initPersistence(world: World, player: PlayerController): Persist
     // the listener first.
     window.removeEventListener('beforeunload', save)
     try {
-      await fetch(SAVE_ROUTE, { method: 'DELETE' })
+      if (import.meta.env.DEV) await fetch(SAVE_ROUTE, { method: 'DELETE' })
+      else localStorage.removeItem(STORAGE_KEY)
     } catch {
       // ponytail: same rare-failure case as save() — nothing to clean up if this throws, ignore.
     }
